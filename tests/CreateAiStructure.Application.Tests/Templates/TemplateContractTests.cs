@@ -72,4 +72,28 @@ public class TemplateContractTests
         _ = materializer.Received(1).MaterializeAsync(manifest, context, @"C:\work\repo", cancellation.Token);
         _ = materializer.Received(1).MaterializeAsync(manifest, context, @"C:\work\other");
     }
+
+    [Fact]
+    public async Task Incremental_template_materializer_is_mockable()
+    {
+        var materializer = Substitute.For<IIncrementalTemplateMaterializer>();
+        var manifest = Manifest();
+        var context = Context();
+        var expected = Result<TemplateMaterializationResult>.Success(
+            new TemplateMaterializationResult([@"C:\work\repo\CLAUDE.md"], [@"C:\work\repo\AGENTS.md"]));
+        using var cancellation = new CancellationTokenSource();
+        materializer.MaterializeMissingAsync(manifest, context, @"C:\work\repo", cancellation.Token)
+            .Returns(Task.FromResult(expected));
+        materializer.MaterializeMissingAsync(manifest, context, @"C:\work\other")
+            .Returns(Task.FromResult(expected));
+
+        var withToken = await materializer.MaterializeMissingAsync(
+            manifest, context, @"C:\work\repo", cancellation.Token);
+        var withDefault = await materializer.MaterializeMissingAsync(manifest, context, @"C:\work\other");
+
+        withToken.Should().BeSameAs(expected);
+        withDefault.Should().BeSameAs(expected);
+        _ = materializer.Received(1).MaterializeMissingAsync(manifest, context, @"C:\work\repo", cancellation.Token);
+        _ = materializer.Received(1).MaterializeMissingAsync(manifest, context, @"C:\work\other");
+    }
 }
