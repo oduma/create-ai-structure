@@ -19,6 +19,8 @@ public sealed class SystemFileSystemTests : IDisposable
 
     public static TheoryData<string?> NullOrWhiteSpace => new() { null, string.Empty, " " };
 
+    public static TheoryData<string?> NullOrWhiteSpaceIncludingTab => new() { null, string.Empty, " ", "\t" };
+
     [Fact]
     public void DirectoryExists_ReturnsTrue_ForExistingDirectory()
     {
@@ -214,6 +216,60 @@ public sealed class SystemFileSystemTests : IDisposable
 
         (await act.Should().ThrowExactlyAsync<ArgumentNullException>()).Which.ParamName.Should().Be("content");
         File.Exists(file).Should().BeFalse();
+    }
+
+    [Fact]
+    public void HasEntries_ReturnsFalse_ForEmptyDirectory()
+    {
+        _sut.HasEntries(_temp.Path).Should().BeFalse();
+    }
+
+    [Fact]
+    public void HasEntries_ReturnsTrue_ForDirectoryWithRegularFile()
+    {
+        File.WriteAllText(_temp.Combine("readme.txt"), "x");
+
+        _sut.HasEntries(_temp.Path).Should().BeTrue();
+    }
+
+    [Fact]
+    public void HasEntries_ReturnsTrue_ForDirectoryWithOnlyGitignore()
+    {
+        File.WriteAllText(_temp.Combine(".gitignore"), "bin/");
+
+        _sut.HasEntries(_temp.Path).Should().BeTrue();
+    }
+
+    [Fact]
+    public void HasEntries_ReturnsTrue_ForDirectoryWithOnlyEmptyGitSubdirectory()
+    {
+        Directory.CreateDirectory(_temp.Combine(".git"));
+
+        _sut.HasEntries(_temp.Path).Should().BeTrue();
+    }
+
+    [Fact]
+    public void HasEntries_ReturnsFalse_ForNonExistentPath()
+    {
+        _sut.HasEntries(_temp.Combine("missing")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void HasEntries_ReturnsFalse_ForExistingFilePath()
+    {
+        var file = _temp.Combine("a.txt");
+        File.WriteAllText(file, "x");
+
+        _sut.HasEntries(file).Should().BeFalse();
+    }
+
+    [Theory]
+    [MemberData(nameof(NullOrWhiteSpaceIncludingTab))]
+    public void HasEntries_Throws_ForNullOrBlankDirectoryPath(string? directoryPath)
+    {
+        Action act = () => _sut.HasEntries(directoryPath!);
+
+        AssertGuard(act, directoryPath, "directoryPath");
     }
 
     private static void AssertGuard(Action act, string? value, string paramName)

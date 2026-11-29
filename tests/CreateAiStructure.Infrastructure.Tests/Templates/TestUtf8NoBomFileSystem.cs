@@ -18,6 +18,9 @@ internal sealed class TestUtf8NoBomFileSystem : IFileSystem
     public IReadOnlyList<string> GetFiles(string directoryPath, string searchPattern) =>
         Directory.GetFiles(directoryPath, searchPattern);
 
+    public bool HasEntries(string directoryPath) =>
+        Directory.Exists(directoryPath) && Directory.EnumerateFileSystemEntries(directoryPath).Any();
+
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
 
     public Task WriteAllTextUtf8NoBomAsync(string path, string content, CancellationToken cancellationToken = default) =>

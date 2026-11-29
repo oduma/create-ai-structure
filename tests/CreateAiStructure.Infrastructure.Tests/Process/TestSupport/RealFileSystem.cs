@@ -11,6 +11,8 @@ internal sealed class RealFileSystem : IFileSystem
 
     public IReadOnlyList<string> GetFiles(string directoryPath, string searchPattern) => throw new NotSupportedException();
 
+    public bool HasEntries(string directoryPath) => throw new NotSupportedException();
+
     public void CreateDirectory(string path) => throw new NotSupportedException();
 
     public Task WriteAllTextUtf8NoBomAsync(string path, string content, CancellationToken cancellationToken = default) =>

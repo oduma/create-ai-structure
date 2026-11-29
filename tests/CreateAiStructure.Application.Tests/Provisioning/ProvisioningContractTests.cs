@@ -61,4 +61,47 @@ public class ProvisioningContractTests
         _ = bootstrapper.Received(1).FinalizeRepositoryAsync(@"C:\work\repo", labels, cancellation.Token);
         _ = bootstrapper.Received(1).FinalizeRepositoryAsync(@"C:\other\repo", labels);
     }
+
+    [Fact]
+    public async Task Repository_preparer_is_mockable()
+    {
+        var preparer = Substitute.For<IRepositoryPreparer>();
+        var repositoryName = RepositoryName.Create("repo").Value;
+        var expected = Result<RepositoryPreparationResult>.Success(
+            new RepositoryPreparationResult(@"C:\work\repo", "owner/repo", RepositoryProvisioningMode.Created));
+        using var cancellation = new CancellationTokenSource();
+        preparer.PrepareRepositoryAsync(repositoryName, @"C:\work", cancellation.Token)
+            .Returns(Task.FromResult(expected));
+        preparer.PrepareRepositoryAsync(repositoryName, @"C:\other")
+            .Returns(Task.FromResult(expected));
+
+        var withToken = await preparer.PrepareRepositoryAsync(repositoryName, @"C:\work", cancellation.Token);
+        var withDefault = await preparer.PrepareRepositoryAsync(repositoryName, @"C:\other");
+
+        withToken.Should().BeSameAs(expected);
+        withDefault.Should().BeSameAs(expected);
+        _ = preparer.Received(1).PrepareRepositoryAsync(repositoryName, @"C:\work", cancellation.Token);
+        _ = preparer.Received(1).PrepareRepositoryAsync(repositoryName, @"C:\other");
+    }
+
+    [Fact]
+    public async Task Repository_finalizer_is_mockable()
+    {
+        var finalizer = Substitute.For<IRepositoryFinalizer>();
+        var labels = WorkflowLabelCatalog.All;
+        var expected = Result<RepositoryFinalizationResult>.Success(new RepositoryFinalizationResult(true));
+        using var cancellation = new CancellationTokenSource();
+        finalizer.FinalizeIdempotentlyAsync(@"C:\work\repo", labels, cancellation.Token)
+            .Returns(Task.FromResult(expected));
+        finalizer.FinalizeIdempotentlyAsync(@"C:\other\repo", labels)
+            .Returns(Task.FromResult(expected));
+
+        var withToken = await finalizer.FinalizeIdempotentlyAsync(@"C:\work\repo", labels, cancellation.Token);
+        var withDefault = await finalizer.FinalizeIdempotentlyAsync(@"C:\other\repo", labels);
+
+        withToken.Should().BeSameAs(expected);
+        withDefault.Should().BeSameAs(expected);
+        _ = finalizer.Received(1).FinalizeIdempotentlyAsync(@"C:\work\repo", labels, cancellation.Token);
+        _ = finalizer.Received(1).FinalizeIdempotentlyAsync(@"C:\other\repo", labels);
+    }
 }

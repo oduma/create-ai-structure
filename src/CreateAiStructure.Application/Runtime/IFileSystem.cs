@@ -21,6 +21,15 @@ public interface IFileSystem
     /// <returns>The full paths of the matching files.</returns>
     IReadOnlyList<string> GetFiles(string directoryPath, string searchPattern);
 
+    /// <summary>Determines whether a directory exists and contains at least one file or subdirectory, including hidden entries.</summary>
+    /// <param name="directoryPath">The directory path.</param>
+    /// <returns><see langword="true"/> if the directory exists and has at least one entry; otherwise <see langword="false"/>.</returns>
+    /// <remarks>
+    /// Implementations may throw I/O or access exceptions (for example <see cref="IOException"/> or
+    /// <see cref="UnauthorizedAccessException"/>) when the directory cannot be enumerated; callers should translate them into a <c>DomainError</c>.
+    /// </remarks>
+    bool HasEntries(string directoryPath);
+
     /// <summary>Creates a directory and any missing parent directories.</summary>
     /// <param name="path">The directory path.</param>
     void CreateDirectory(string path);
