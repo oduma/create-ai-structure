@@ -31,6 +31,8 @@ public sealed class SystemFileSystem : IFileSystem
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException"><paramref name="directoryPath"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="directoryPath"/> is empty or whitespace.</exception>
+    /// <exception cref="UnauthorizedAccessException">The directory exists but the caller does not have permission to list its entries.</exception>
+    /// <exception cref="IOException">The directory was removed between the existence check and enumeration, or another I/O error occurred (including <see cref="PathTooLongException"/>).</exception>
     public bool HasEntries(string directoryPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
