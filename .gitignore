@@ -8,6 +8,7 @@ bin/
 obj/
 .vs/
 *.user
+publish/
 
 # Local secrets & overrides
 .env
