@@ -29,6 +29,16 @@ public sealed class SystemFileSystem : IFileSystem
     }
 
     /// <inheritdoc />
+    /// <exception cref="ArgumentNullException"><paramref name="directoryPath"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="directoryPath"/> is empty or whitespace.</exception>
+    public bool HasEntries(string directoryPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
+
+        return Directory.Exists(directoryPath) && Directory.EnumerateFileSystemEntries(directoryPath).Any();
+    }
+
+    /// <inheritdoc />
     /// <exception cref="ArgumentNullException"><paramref name="path"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty or whitespace.</exception>
     public void CreateDirectory(string path)

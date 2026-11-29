@@ -68,6 +68,20 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void File_system_HasEntries_is_mockable()
+    {
+        var fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.HasEntries(@"C:\work\populated").Returns(true);
+        fileSystem.HasEntries(@"C:\work\empty").Returns(false);
+
+        fileSystem.HasEntries(@"C:\work\populated").Should().BeTrue();
+        fileSystem.HasEntries(@"C:\work\empty").Should().BeFalse();
+
+        fileSystem.Received(1).HasEntries(@"C:\work\populated");
+        fileSystem.Received(1).HasEntries(@"C:\work\empty");
+    }
+
+    [Fact]
     public void Environment_provider_is_mockable()
     {
         var environment = Substitute.For<IEnvironmentProvider>();
