@@ -507,7 +507,202 @@ public class TemplateMaterializerIncrementalTests
         Writes().Should().Equal(manifest.Files.Select(file => (DestinationOf(file), $"rendered:raw:{file}")));
     }
 
+    // ---------------------------------------------------------------- Phase A: destination is a directory (#53)
+
+    [Fact]
+    public async Task MaterializeMissingAsync_fails_with_TargetPathIsDirectory_and_writes_nothing_even_after_earlier_missing_files_were_rendered()
+    {
+        var context = ContextFor(ProjectType.Api);
+        var blockedDestination = DestinationOf(DocsTemplatePath);
+        _fileSystem.DirectoryExists(blockedDestination).Returns(true);
+
+        var result = await CreateSut().MaterializeMissingAsync(
+            new[] { ClaudeTemplatePath, AgentsTemplatePath, DocsTemplatePath },
+            context,
+            _root,
+            CancellationToken.None);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("TemplateMaterializer.TargetPathIsDirectory");
+        result.Error.Message.Should().Contain(blockedDestination);
+        result.Error.Message.Should().Contain(DocsTemplatePath);
+        _renderer.Received(1).Render($"raw:{ClaudeTemplatePath}", context);
+        _renderer.Received(1).Render($"raw:{AgentsTemplatePath}", context);
+        await _provider.DidNotReceive().ReadTemplateAsync(DocsTemplatePath, Arg.Any<CancellationToken>());
+        AssertNoWritesOrDirectories();
+    }
+
+    [Fact]
+    public async Task MaterializeMissingAsync_does_not_probe_DirectoryExists_or_ancestors_for_an_existing_file_but_does_for_a_missing_one()
+    {
+        const string existingNested = "a/b/c.md";
+        const string missingNested = "x/y.md";
+        _fileSystem.FileExists(DestinationOf(existingNested)).Returns(true);
+
+        var result = await CreateSut().MaterializeMissingAsync(
+            new[] { existingNested, missingNested }, ContextFor(ProjectType.Api), _root, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.SkippedFiles.Should().Equal(DestinationOf(existingNested));
+        result.Value.WrittenFiles.Should().Equal(DestinationOf(missingNested));
+        _fileSystem.DidNotReceive().DirectoryExists(DestinationOf(existingNested));
+        _fileSystem.DidNotReceive().FileExists(RootChild("a", "b"));
+        _fileSystem.DidNotReceive().FileExists(RootChild("a"));
+        _fileSystem.Received(1).DirectoryExists(DestinationOf(missingNested));
+        _fileSystem.Received(1).FileExists(RootChild("x"));
+    }
+
+    // ---------------------------------------------------------------- Phase A: ancestor is a file (#53)
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("a/b")]
+    public async Task MaterializeMissingAsync_fails_with_AncestorPathIsFile_naming_the_blocking_ancestor_and_writes_nothing(
+        string blockingRelative)
+    {
+        const string nested = "a/b/c.md";
+        var blockingPath = DestinationOf(blockingRelative);
+        _fileSystem.FileExists(blockingPath).Returns(true);
+
+        var result = await CreateSut().MaterializeMissingAsync(
+            new[] { ClaudeTemplatePath, nested }, ContextFor(ProjectType.Api), _root, CancellationToken.None);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("TemplateMaterializer.AncestorPathIsFile");
+        result.Error.Message.Should().Contain(blockingPath);
+        result.Error.Message.Should().Contain(nested);
+        await _provider.DidNotReceive().ReadTemplateAsync(nested, Arg.Any<CancellationToken>());
+        _fileSystem.Received(1).FileExists(NormalizedRoot());
+        AssertNoWritesOrDirectories();
+    }
+
+    [Fact]
+    public async Task MaterializeMissingAsync_walks_ancestors_of_a_nested_missing_file_up_to_but_excluding_the_root()
+    {
+        const string nested = "a/b/c.md";
+        var root = NormalizedRoot();
+
+        var result = await CreateSut().MaterializeMissingAsync(
+            new[] { nested }, ContextFor(ProjectType.Api), _root, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        FileExistsProbes().Should().Equal(root, DestinationOf(nested), RootChild("a", "b"), RootChild("a"));
+        _fileSystem.Received(1).FileExists(root);
+        _fileSystem.DidNotReceive().FileExists(Path.GetDirectoryName(root)!);
+        _fileSystem.Received(1).DirectoryExists(DestinationOf(nested));
+    }
+
+    [Fact]
+    public async Task MaterializeMissingAsync_performs_no_ancestor_probe_for_a_top_level_missing_file()
+    {
+        var result = await CreateSut().MaterializeMissingAsync(
+            new[] { ClaudeTemplatePath }, ContextFor(ProjectType.Api), _root, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        FileExistsProbes().Should().Equal(NormalizedRoot(), DestinationOf(ClaudeTemplatePath));
+        _fileSystem.Received(1).DirectoryExists(DestinationOf(ClaudeTemplatePath));
+    }
+
+    // ---------------------------------------------------------------- Phase A: probe exception translation (#53)
+
+    public static TheoryData<string, string> ProbeFailureCases()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var probe in new[] { RootProbe, DestinationProbe, DirectoryProbe, AncestorProbe })
+        {
+            foreach (var kind in new[] { nameof(IOException), nameof(UnauthorizedAccessException) })
+            {
+                data.Add(probe, kind);
+            }
+        }
+
+        return data;
+    }
+
+    public static TheoryData<string> ProbeKinds() => new()
+    {
+        RootProbe,
+        DestinationProbe,
+        DirectoryProbe,
+        AncestorProbe,
+    };
+
+    [Theory]
+    [MemberData(nameof(ProbeFailureCases))]
+    public async Task MaterializeMissingAsync_maps_a_probe_exception_to_FileSystemAccessFailed_naming_the_inspected_path_and_message(
+        string probe, string kind)
+    {
+        const string exceptionMessage = "probe refused";
+        var inspectedPath = ArrangeProbeThrows(probe, () => CreateException(kind, exceptionMessage));
+
+        var result = await CreateSut().MaterializeMissingAsync(
+            new[] { ClaudeTemplatePath, ProbeNestedPath }, ContextFor(ProjectType.Api), _root, CancellationToken.None);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("TemplateMaterializer.FileSystemAccessFailed");
+        result.Error.Message.Should().Contain(inspectedPath);
+        result.Error.Message.Should().Contain(exceptionMessage);
+        var expectedReads = probe == RootProbe ? 0 : 1;
+        await _provider.ReceivedWithAnyArgs(expectedReads).ReadTemplateAsync(default!, default);
+        await _provider.DidNotReceive().ReadTemplateAsync(ProbeNestedPath, Arg.Any<CancellationToken>());
+        AssertNoWritesOrDirectories();
+    }
+
+    [Theory]
+    [MemberData(nameof(ProbeKinds))]
+    public async Task MaterializeMissingAsync_propagates_an_OperationCanceledException_thrown_by_a_probe_unmapped(string probe)
+    {
+        ArrangeProbeThrows(probe, () => new OperationCanceledException("probe cancelled"));
+
+        var act = () => CreateSut().MaterializeMissingAsync(
+            new[] { ClaudeTemplatePath, ProbeNestedPath }, ContextFor(ProjectType.Api), _root, CancellationToken.None);
+
+        await act.Should().ThrowAsync<OperationCanceledException>().WithMessage("probe cancelled");
+        await _provider.DidNotReceive().ReadTemplateAsync(ProbeNestedPath, Arg.Any<CancellationToken>());
+        AssertNoWritesOrDirectories();
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    private const string RootProbe = "root FileExists";
+    private const string DestinationProbe = "destination FileExists";
+    private const string DirectoryProbe = "destination DirectoryExists";
+    private const string AncestorProbe = "ancestor FileExists";
+    private const string ProbeNestedPath = "a/b/c.md";
+
+    /// <summary>
+    /// Arranges the named Phase A probe to throw and returns the path it inspects. The ancestor case fails on
+    /// <c>root/a</c>, so <c>root/a/b</c> must have been probed (returning false) first.
+    /// </summary>
+    private string ArrangeProbeThrows(string probe, Func<Exception> exceptionFactory)
+    {
+        switch (probe)
+        {
+            case RootProbe:
+                _fileSystem.FileExists(NormalizedRoot()).Returns(_ => throw exceptionFactory());
+                return NormalizedRoot();
+            case DestinationProbe:
+                _fileSystem.FileExists(DestinationOf(ProbeNestedPath)).Returns(_ => throw exceptionFactory());
+                return DestinationOf(ProbeNestedPath);
+            case DirectoryProbe:
+                _fileSystem.DirectoryExists(DestinationOf(ProbeNestedPath)).Returns(_ => throw exceptionFactory());
+                return DestinationOf(ProbeNestedPath);
+            default:
+                _fileSystem.FileExists(RootChild("a")).Returns(_ => throw exceptionFactory());
+                return RootChild("a");
+        }
+    }
+
+    private string NormalizedRoot() => Path.GetFullPath(_root);
+
+    private string RootChild(params string[] segments) =>
+        Path.GetFullPath(Path.Combine(new[] { _root }.Concat(segments).ToArray()));
+
+    private List<string> FileExistsProbes() =>
+        _fileSystem.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(IFileSystem.FileExists))
+            .Select(call => (string)call.GetArguments()[0]!)
+            .ToList();
 
     private TemplateMaterializer CreateSut() => new(_provider, _renderer, _fileSystem);
 
