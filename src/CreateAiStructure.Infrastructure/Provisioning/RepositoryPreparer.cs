@@ -15,6 +15,7 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
 {
     private const string GitTool = "git";
     private const string RevParseStep = "git rev-parse --is-inside-work-tree";
+    private const string ShowPrefixStep = "git rev-parse --show-prefix";
     private const string RemoteOriginStep = "git remote get-url origin";
     private const string StatusStep = "git status --porcelain";
     private const string EmptyPlaceholder = "<empty>";
@@ -147,6 +148,22 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
                 $"The directory '{repositoryDirectory}' is not inside a Git work tree.");
         }
 
+        // A non-empty prefix means the directory is a subdirectory of an enclosing repository (e.g. a monorepo);
+        // syncing, committing or pushing there would target the wrong repository.
+        var prefix = await RunGitAsync(["rev-parse", "--show-prefix"], repositoryDirectory, cancellationToken)
+            .ConfigureAwait(false);
+        if (!prefix.Succeeded)
+        {
+            return Fail(ProvisioningErrorCodes.NotAGitRepository, SubprocessDiagnostics.Describe(ShowPrefixStep, prefix));
+        }
+
+        if (!string.IsNullOrWhiteSpace(prefix.StandardOutput))
+        {
+            return Fail(
+                ProvisioningErrorCodes.NotAGitRepository,
+                $"The directory '{repositoryDirectory}' is inside an enclosing Git repository but is not its root.");
+        }
+
         var slug = await ResolveOriginSlugAsync(repositoryDirectory, cancellationToken).ConfigureAwait(false);
         if (slug.IsFailure)
         {
@@ -242,6 +259,7 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
         {
             return await CloneExistingRemoteAsync(
                 repositoryName,
+                owner.Value,
                 lookup.StandardOutput,
                 workingDirectory,
                 childDirectory,
@@ -287,11 +305,13 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
     }
 
     /// <summary>
-    /// FR-5: clones the existing remote named by <paramref name="fullName"/>, validates its <c>origin</c> and
-    /// synchronizes its <c>main</c> branch.
+    /// FR-5: clones the existing remote named by <paramref name="fullName"/> (which must match
+    /// <c>{owner}/{repositoryName}</c> case-insensitively), validates its <c>origin</c> and synchronizes its
+    /// <c>main</c> branch.
     /// </summary>
     private async Task<Result<RepositoryPreparationResult>> CloneExistingRemoteAsync(
         RepositoryName repositoryName,
+        string owner,
         string fullName,
         string workingDirectory,
         string childDirectory,
@@ -302,6 +322,15 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
             return Fail(
                 ProvisioningErrorCodes.RemoteRepositoryLookupFailed,
                 $"The repository full name '{ToDisplayValue(fullName)}' returned by GitHub is not a valid owner/repo slug.");
+        }
+
+        // A redirect (renamed or transferred repository) must never clone a repository other than the one requested.
+        var requestedSlug = $"{owner}/{repositoryName.Value}";
+        if (!string.Equals(remoteSlug, requestedSlug, StringComparison.OrdinalIgnoreCase))
+        {
+            return Fail(
+                ProvisioningErrorCodes.RemoteRepositoryLookupFailed,
+                $"GitHub resolved '{requestedSlug}' to a different repository '{remoteSlug}'; refusing to clone it.");
         }
 
         var clone = await RunGhAsync(["repo", "clone", remoteSlug, repositoryName.Value], workingDirectory, cancellationToken)

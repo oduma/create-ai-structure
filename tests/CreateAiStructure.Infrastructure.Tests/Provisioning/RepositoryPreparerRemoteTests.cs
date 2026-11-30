@@ -175,7 +175,7 @@ public class RepositoryPreparerRemoteTests
     }
 
     [Fact]
-    public async Task PrepareRepositoryAsync_clones_the_full_name_returned_by_the_lookup_and_reports_the_origin_slug()
+    public async Task PrepareRepositoryAsync_accepts_a_case_only_different_full_name_clones_it_and_reports_the_origin_slug()
     {
         Given(Lookup, Exit(0, "Octo/My-Repo\n"));
         Given(RemoteGetUrl, Exit(0, "git@github.com:Octo/My-Repo.git\n"));
@@ -345,6 +345,24 @@ public class RepositoryPreparerRemoteTests
             result.Error.Message.Should().NotContain(forbiddenFragment);
         }
 
+        result.Error.Message.Should().NotContain("\n").And.NotContain("\r");
+        ShouldHaveRunExactly(GhUser, Lookup);
+        ShouldNotHaveRunCreate();
+    }
+
+    [Theory]
+    [InlineData("other/my-repo\n", "other/my-repo")]
+    [InlineData("octo/renamed\n", "octo/renamed")]
+    public async Task PrepareRepositoryAsync_fails_with_RemoteRepositoryLookupFailed_and_never_clones_when_GitHub_resolves_a_different_repository(
+        string stdout,
+        string resolvedSlug)
+    {
+        Given(Lookup, Exit(0, stdout));
+
+        var result = await ActAsync();
+
+        ShouldBeFailure(result, ProvisioningErrorCodes.RemoteRepositoryLookupFailed);
+        result.Error.Message.Should().Contain("octo/my-repo").And.Contain(resolvedSlug).And.ContainEquivalentOf("different repository");
         result.Error.Message.Should().NotContain("\n").And.NotContain("\r");
         ShouldHaveRunExactly(GhUser, Lookup);
         ShouldNotHaveRunCreate();

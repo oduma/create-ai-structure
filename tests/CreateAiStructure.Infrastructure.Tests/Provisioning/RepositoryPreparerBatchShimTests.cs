@@ -31,6 +31,7 @@ public class RepositoryPreparerBatchShimTests
     private readonly Dictionary<string, (int ExitCode, string StandardOutput, string StandardError)> _responses = new()
     {
         ["git rev-parse --is-inside-work-tree"] = (0, "true\n", string.Empty),
+        ["git rev-parse --show-prefix"] = (0, string.Empty, string.Empty),
         ["git remote get-url origin"] = (0, RemoteUrl, string.Empty),
         ["git status --porcelain"] = (0, string.Empty, string.Empty),
         ["gh api user --jq .login"] = (0, "octo\n", string.Empty),
@@ -82,8 +83,8 @@ public class RepositoryPreparerBatchShimTests
         result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : string.Empty);
         result.Value.Mode.Should().Be(RepositoryProvisioningMode.UpdatedExistingLocal);
         result.Value.RepositorySlug.Should().Be(ExpectedSlug);
-        // rev-parse, get-url, status, fetch, show-ref origin/main, show-ref main, checkout, pull
-        AssertEveryProcessUsedACmdShim(8);
+        // rev-parse, rev-parse --show-prefix, get-url, status, fetch, show-ref origin/main, show-ref main, checkout, pull
+        AssertEveryProcessUsedACmdShim(9);
     }
 
     [Fact]

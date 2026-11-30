@@ -20,6 +20,7 @@ public class RepositoryPreparerLocalTests
     private static readonly string Child = Path.Combine(Parent, Name);
 
     private static readonly string[] RevParseWorkTree = ["rev-parse", "--is-inside-work-tree"];
+    private static readonly string[] ShowPrefix = ["rev-parse", "--show-prefix"];
     private static readonly string[] RemoteGetUrl = ["remote", "get-url", "origin"];
     private static readonly string[] Status = ["status", "--porcelain"];
     private static readonly string[] Fetch = ["fetch", "origin"];
@@ -40,6 +41,7 @@ public class RepositoryPreparerLocalTests
     public RepositoryPreparerLocalTests()
     {
         Given(RevParseWorkTree, Exit(0, "true\n"));
+        Given(ShowPrefix, Exit(0, "\n"));
         Given(RemoteGetUrl, Exit(0, RemoteUrl));
         Given(Status, Exit(0));
 
@@ -285,7 +287,7 @@ public class RepositoryPreparerLocalTests
         ShouldBeUpdatedExistingLocal(result, Child);
         ShouldHaveRunExactly(
             Child,
-            RevParseWorkTree, RemoteGetUrl, Status, Fetch, ShowRemoteMain, ShowLocalMain, CheckoutMain, Pull);
+            RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status, Fetch, ShowRemoteMain, ShowLocalMain, CheckoutMain, Pull);
         _calls.Should().OnlyContain(c => c.Token == cts.Token);
     }
 
@@ -299,7 +301,7 @@ public class RepositoryPreparerLocalTests
         ShouldBeUpdatedExistingLocal(result, Child);
         ShouldHaveRunExactly(
             Child,
-            RevParseWorkTree, RemoteGetUrl, Status, Fetch, ShowRemoteMain, ShowLocalMain, CheckoutTrack, Pull);
+            RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status, Fetch, ShowRemoteMain, ShowLocalMain, CheckoutTrack, Pull);
     }
 
     [Fact]
@@ -313,7 +315,7 @@ public class RepositoryPreparerLocalTests
         ShouldBeUpdatedExistingLocal(result, Child);
         ShouldHaveRunExactly(
             Child,
-            RevParseWorkTree, RemoteGetUrl, Status, Fetch, ShowRemoteMain, RevParseHead, BranchRename);
+            RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status, Fetch, ShowRemoteMain, RevParseHead, BranchRename);
     }
 
     [Fact]
@@ -356,6 +358,53 @@ public class RepositoryPreparerLocalTests
         ShouldHaveRunExactly(Child, RevParseWorkTree);
     }
 
+    // ----- AC-2: enclosing-repository guard (rev-parse --show-prefix) ----------------------
+
+    [Fact]
+    public async Task PrepareRepositoryAsync_fails_with_NotAGitRepository_when_show_prefix_exits_non_zero()
+    {
+        var failure = Exit(128, string.Empty, "fatal: unable to read index\n");
+        Given(ShowPrefix, failure);
+
+        var result = await ActOnChildAsync();
+
+        ShouldBeFailure(result, ProvisioningErrorCodes.NotAGitRepository);
+        result.Error.Message.Should().Be(SubprocessDiagnostics.Describe("git rev-parse --show-prefix", failure));
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix);
+    }
+
+    [Theory]
+    [InlineData("src/")]
+    [InlineData("foo/\n")]
+    public async Task PrepareRepositoryAsync_fails_with_NotAGitRepository_when_directory_is_a_subdirectory_of_an_enclosing_repository(
+        string prefix)
+    {
+        Given(ShowPrefix, Exit(0, prefix));
+
+        var result = await ActOnChildAsync();
+
+        ShouldBeFailure(result, ProvisioningErrorCodes.NotAGitRepository);
+        result.Error.Message.Should()
+            .Contain($"'{Child}' is inside an enclosing Git repository but is not its root");
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\n")]
+    [InlineData("  \r\n")]
+    public async Task PrepareRepositoryAsync_proceeds_when_show_prefix_is_empty_or_whitespace(string prefix)
+    {
+        Given(ShowPrefix, Exit(0, prefix));
+
+        var result = await ActOnChildAsync();
+
+        ShouldBeUpdatedExistingLocal(result, Child);
+        ShouldHaveRunExactly(
+            Child,
+            RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status, Fetch, ShowRemoteMain, ShowLocalMain, CheckoutMain, Pull);
+    }
+
     // ----- AC-2: origin failures -----------------------------------------------------------
 
     [Fact]
@@ -369,7 +418,7 @@ public class RepositoryPreparerLocalTests
         result.Error.Code.Should().Be("Provisioning.RemoteOriginLookupFailed");
         result.Error.Message.Should()
             .Be("git remote get-url origin failed with exit code 2: error: No such remote 'origin'");
-        ShouldHaveRunExactly(Child, RevParseWorkTree, RemoteGetUrl);
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix, RemoteGetUrl);
     }
 
     [Fact]
@@ -383,7 +432,7 @@ public class RepositoryPreparerLocalTests
         result.Error.Code.Should().Be("Provisioning.RemoteOriginInvalid");
         result.Error.Message.Should().NotContain("secret").And.NotContain("user:");
         result.Error.Message.Should().Contain("https://***@host/x");
-        ShouldHaveRunExactly(Child, RevParseWorkTree, RemoteGetUrl);
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix, RemoteGetUrl);
     }
 
     [Fact]
@@ -396,7 +445,7 @@ public class RepositoryPreparerLocalTests
         ShouldBeFailure(result, ProvisioningErrorCodes.RemoteOriginInvalid);
         result.Error.Message.Should().Contain("'[31mnot-a-remote'");
         result.Error.Message.Should().NotContain("\u001b").And.NotContain("\u0007").And.NotContain("\r").And.NotContain("\n");
-        ShouldHaveRunExactly(Child, RevParseWorkTree, RemoteGetUrl);
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix, RemoteGetUrl);
     }
 
     [Theory]
@@ -411,7 +460,7 @@ public class RepositoryPreparerLocalTests
 
         ShouldBeFailure(result, ProvisioningErrorCodes.RemoteOriginInvalid);
         result.Error.Message.Should().Contain("<empty>");
-        ShouldHaveRunExactly(Child, RevParseWorkTree, RemoteGetUrl);
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix, RemoteGetUrl);
     }
 
     // ----- AC-2: status failures -----------------------------------------------------------
@@ -426,7 +475,7 @@ public class RepositoryPreparerLocalTests
         ShouldBeFailure(result, ProvisioningErrorCodes.GitStatusFailed);
         result.Error.Code.Should().Be("Provisioning.GitStatusFailed");
         result.Error.Message.Should().Be("git status --porcelain failed with exit code 128: fatal: index file corrupt");
-        ShouldHaveRunExactly(Child, RevParseWorkTree, RemoteGetUrl, Status);
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status);
     }
 
     [Theory]
@@ -445,7 +494,7 @@ public class RepositoryPreparerLocalTests
             .And.ContainEquivalentOf("commit")
             .And.ContainEquivalentOf("stash")
             .And.ContainEquivalentOf("discard");
-        ShouldHaveRunExactly(Child, RevParseWorkTree, RemoteGetUrl, Status);
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status);
     }
 
     // ----- AC-2: sync failures propagate unchanged -----------------------------------------
@@ -462,7 +511,7 @@ public class RepositoryPreparerLocalTests
             .Be("git pull --ff-only origin main failed with exit code 1: fatal: Not possible to fast-forward, aborting.");
         ShouldHaveRunExactly(
             Child,
-            RevParseWorkTree, RemoteGetUrl, Status, Fetch, ShowRemoteMain, ShowLocalMain, CheckoutMain, Pull);
+            RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status, Fetch, ShowRemoteMain, ShowLocalMain, CheckoutMain, Pull);
     }
 
     [Fact]
@@ -475,7 +524,7 @@ public class RepositoryPreparerLocalTests
         ShouldBeFailure(result, ProvisioningErrorCodes.OriginMainNotFound);
         result.Error.Message.Should()
             .Be($"The remote 'origin' has no 'main' branch to sync for repository '{Child}'.");
-        ShouldHaveRunExactly(Child, RevParseWorkTree, RemoteGetUrl, Status, Fetch, ShowRemoteMain, RevParseHead);
+        ShouldHaveRunExactly(Child, RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status, Fetch, ShowRemoteMain, RevParseHead);
     }
 
     [Fact]
@@ -492,12 +541,12 @@ public class RepositoryPreparerLocalTests
             .Be("git branch -M main failed with exit code 2: No diagnostic output was captured.");
         ShouldHaveRunExactly(
             Child,
-            RevParseWorkTree, RemoteGetUrl, Status, Fetch, ShowRemoteMain, RevParseHead, BranchRename);
+            RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status, Fetch, ShowRemoteMain, RevParseHead, BranchRename);
     }
 
     // ----- AC-7 (local): cancellation ------------------------------------------------------
 
-    public static TheoryData<string> CancellableSteps => new() { "rev-parse", "status", "fetch" };
+    public static TheoryData<string> CancellableSteps => new() { "rev-parse", "show-prefix", "status", "fetch" };
 
     [Theory]
     [MemberData(nameof(CancellableSteps))]
@@ -510,13 +559,17 @@ public class RepositoryPreparerLocalTests
                 _throwOn = Key(RevParseWorkTree);
                 expected = [RevParseWorkTree];
                 break;
+            case "show-prefix":
+                _throwOn = Key(ShowPrefix);
+                expected = [RevParseWorkTree, ShowPrefix];
+                break;
             case "status":
                 _throwOn = Key(Status);
-                expected = [RevParseWorkTree, RemoteGetUrl, Status];
+                expected = [RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status];
                 break;
             case "fetch":
                 _throwOn = Key(Fetch);
-                expected = [RevParseWorkTree, RemoteGetUrl, Status, Fetch];
+                expected = [RevParseWorkTree, ShowPrefix, RemoteGetUrl, Status, Fetch];
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown step.");
