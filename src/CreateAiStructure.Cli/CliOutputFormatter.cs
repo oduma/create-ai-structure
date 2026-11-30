@@ -1,5 +1,6 @@
 using CreateAiStructure.Application.Orchestration;
 using CreateAiStructure.Domain.Common;
+using CreateAiStructure.Domain.Scaffolding;
 
 namespace CreateAiStructure.Cli;
 
@@ -14,6 +15,12 @@ public static class CliOutputFormatter
 
     /// <summary>The T3 status line when the desktop app was already running.</summary>
     public const string T3AlreadyRunningMessage = "T3 Code desktop app was already running.";
+
+    /// <summary>The commit status line when this run committed and pushed scaffold changes.</summary>
+    public const string ChangesCommittedMessage = "Committed and pushed scaffold changes to origin/main.";
+
+    /// <summary>The commit status line when this run had no changes to commit.</summary>
+    public const string NoChangesToCommitMessage = "No new changes to commit; repository is already up to date.";
 
     /// <summary>Formats the version line: <c>create-ai-structure &lt;version&gt;</c>.</summary>
     /// <param name="version">The version text.</param>
@@ -30,20 +37,55 @@ public static class CliOutputFormatter
         return $"Error [{error.Code}]: {error.Message}";
     }
 
-    /// <summary>Formats the success summary lines for a completed scaffold run.</summary>
+    /// <summary>Formats the five success summary lines for a completed scaffold run.</summary>
     /// <param name="result">The scaffold outcome.</param>
-    /// <returns>The repository, file count, T3 status and import reminder lines, in that order.</returns>
+    /// <returns>
+    /// The provisioning, written/skipped file count, commit status, T3 status and import reminder lines, in that order.
+    /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="result"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="result"/> carries an undefined <see cref="RepositoryProvisioningMode"/>.
+    /// </exception>
     public static IReadOnlyList<string> FormatSuccess(ScaffoldResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
 
         return
         [
-            $"Repository created at {result.RepositoryDirectory}",
-            $"Materialized {result.MaterializedFiles.Count} files.",
+            FormatProvisioning(result),
+            FormatMaterialization(result.MaterializedFiles.Count, result.SkippedFiles.Count),
+            result.CommittedChanges ? ChangesCommittedMessage : NoChangesToCommitMessage,
             result.StartedT3DesktopApp ? T3StartedMessage : T3AlreadyRunningMessage,
             result.T3ImportReminder,
         ];
     }
+
+    private static string FormatProvisioning(ScaffoldResult result) => result.ProvisioningMode switch
+    {
+        RepositoryProvisioningMode.Created => $"Repository created at {result.RepositoryDirectory}",
+        RepositoryProvisioningMode.ClonedExistingRemote =>
+            $"Cloned existing remote repository to {result.RepositoryDirectory} (synced with origin/main)",
+        RepositoryProvisioningMode.UpdatedExistingLocal =>
+            $"Reused existing local repository at {result.RepositoryDirectory} (synced with origin/main)",
+        _ => throw new ArgumentOutOfRangeException(
+            nameof(result), result.ProvisioningMode, "The repository provisioning mode is not defined."),
+    };
+
+    private static string FormatMaterialization(int written, int skipped)
+    {
+        if (written == 0)
+        {
+            return $"No missing template files to write ({Files(skipped, "existing ")} skipped).";
+        }
+
+        if (skipped == 0)
+        {
+            return $"Materialized {Files(written)}.";
+        }
+
+        return $"Materialized {Files(written, "missing ")} ({Files(skipped, "existing ")} skipped).";
+    }
+
+    private static string Files(int count, string qualifier = "") =>
+        $"{count} {qualifier}{(count == 1 ? "file" : "files")}";
 }

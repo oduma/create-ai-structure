@@ -17,6 +17,12 @@ public sealed class StandalonePublishTests : IClassFixture<StandalonePublishFixt
 {
     private const string RepositoryName = "standalone-demo";
 
+    /// <summary>A manifest file pre-seeded with custom content in the existing-local scenarios.</summary>
+    private const string CustomizedTemplateFile = "CLAUDE.md";
+
+    /// <summary>A pre-seeded file that belongs to no template manifest.</summary>
+    private const string UnrelatedFile = "README.md";
+
     private static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(3);
 
     private static readonly string[] SupportedTypes = ["webApp", "api", "console", "MAUI"];
@@ -84,27 +90,157 @@ public sealed class StandalonePublishTests : IClassFixture<StandalonePublishFixt
     }
 
     [WindowsOnlyFact]
-    public async Task Scaffold_run_against_offline_tool_shims_materializes_every_template()
+    public async Task Greenfield_scaffold_creates_the_repository_and_materializes_every_template()
     {
         using var sandbox = new StubToolSandbox();
+        var repositoryDirectory = RepositoryDirectoryIn(sandbox);
 
-        var result = await RunExecutableAsync(["--type", "webApp", "--repo", RepositoryName], sandbox);
+        var result = await RunScaffoldAsync(sandbox);
 
         result.ExitCode.Should().Be(CliExitCodes.Success, "{0}", result.Describe());
-        result.StandardOutput.Should().Contain(T3AppLauncher.ImportReminderMessage, "{0}", result.Describe());
-        result.StandardOutput.Should()
-            .Contain(CliOutputFormatter.T3AlreadyRunningMessage, "the t3 shim must keep the launcher off its cold-start path")
-            .And.NotContain(CliOutputFormatter.T3StartedMessage, "no real T3 Code desktop app may be started");
+        result.StandardError.Should().BeEmpty();
+        StandardOutputLines(result).Should().Equal(
+            [
+                $"Repository created at {repositoryDirectory}",
+                "Materialized 24 files.",
+                CliOutputFormatter.ChangesCommittedMessage,
+                CliOutputFormatter.T3AlreadyRunningMessage,
+                T3AppLauncher.ImportReminderMessage,
+            ],
+            "the t3 shim must keep the launcher off its cold-start path; {0}",
+            result.Describe());
+        result.StandardOutput.Should().NotContain(CliOutputFormatter.T3StartedMessage, "no real T3 Code desktop app may be started");
 
-        var repositoryDirectory = Path.Combine(sandbox.WorkingDirectory, RepositoryName);
-        var files = Directory.EnumerateFiles(repositoryDirectory, "*", SearchOption.AllDirectories).ToList();
-        files.Should().HaveCount(24)
-            .And.HaveCount(TemplateManifest.For(ProjectType.Parse("webApp").Value).Files.Count);
-        foreach (var file in files)
+        WebAppTemplateFiles.Should().HaveCount(24);
+        RelativeFiles(repositoryDirectory).Should().BeEquivalentTo(WebAppTemplateFiles);
+        await AssertEveryTokenResolvedAsync(repositoryDirectory, WebAppTemplateFiles);
+    }
+
+    [WindowsOnlyFact]
+    public async Task Existing_local_partial_repository_keeps_existing_files_and_writes_only_the_missing_templates()
+    {
+        using var sandbox = new StubToolSandbox();
+        var repositoryDirectory = SeedExistingLocalRepository(sandbox);
+        var seeded = Snapshot(repositoryDirectory);
+
+        var result = await RunScaffoldAsync(sandbox);
+
+        result.ExitCode.Should().Be(CliExitCodes.Success, "{0}", result.Describe());
+        result.StandardError.Should().BeEmpty();
+        StandardOutputLines(result).Should().Equal(
+            [
+                $"Reused existing local repository at {repositoryDirectory} (synced with origin/main)",
+                "Materialized 23 missing files (1 existing file skipped).",
+                CliOutputFormatter.ChangesCommittedMessage,
+                CliOutputFormatter.T3AlreadyRunningMessage,
+                T3AppLauncher.ImportReminderMessage,
+            ],
+            "{0}",
+            result.Describe());
+
+        AssertUnchanged(repositoryDirectory, seeded);
+        RelativeFiles(repositoryDirectory).Should().BeEquivalentTo([.. WebAppTemplateFiles, UnrelatedFile]);
+        await AssertEveryTokenResolvedAsync(
+            repositoryDirectory,
+            WebAppTemplateFiles.Where(file => !string.Equals(file, CustomizedTemplateFile, StringComparison.Ordinal)));
+    }
+
+    [WindowsOnlyFact]
+    public async Task Existing_local_re_run_with_nothing_missing_is_idempotent()
+    {
+        using var sandbox = new StubToolSandbox();
+        var repositoryDirectory = SeedExistingLocalRepository(sandbox);
+        var firstRun = await RunScaffoldAsync(sandbox);
+        firstRun.ExitCode.Should().Be(CliExitCodes.Success, "the first run must complete; {0}", firstRun.Describe());
+        var afterFirstRun = Snapshot(repositoryDirectory);
+        sandbox.HasStagedChanges = false;
+
+        var result = await RunScaffoldAsync(sandbox);
+
+        result.ExitCode.Should().Be(CliExitCodes.Success, "{0}", result.Describe());
+        result.StandardError.Should().BeEmpty();
+        StandardOutputLines(result).Should().Equal(
+            [
+                $"Reused existing local repository at {repositoryDirectory} (synced with origin/main)",
+                "No missing template files to write (24 existing files skipped).",
+                CliOutputFormatter.NoChangesToCommitMessage,
+                CliOutputFormatter.T3AlreadyRunningMessage,
+                T3AppLauncher.ImportReminderMessage,
+            ],
+            "{0}",
+            result.Describe());
+
+        RelativeFiles(repositoryDirectory).Should().BeEquivalentTo(afterFirstRun.Keys);
+        AssertUnchanged(repositoryDirectory, afterFirstRun);
+    }
+
+    [WindowsOnlyFact]
+    public async Task Dirty_working_tree_fails_before_writing_any_template()
+    {
+        using var sandbox = new StubToolSandbox { WorkingTreeDirty = true };
+        var repositoryDirectory = SeedExistingLocalRepository(sandbox);
+        var seeded = Snapshot(repositoryDirectory);
+
+        var result = await RunScaffoldAsync(sandbox);
+
+        result.ExitCode.Should().Be(CliExitCodes.ExecutionFailure, "{0}", result.Describe());
+        result.StandardError.Should().Contain("Provisioning.WorkingTreeDirty", "{0}", result.Describe());
+        result.StandardOutput.Should().BeEmpty();
+        RelativeFiles(repositoryDirectory).Should().BeEquivalentTo(seeded.Keys, "no template file may be written");
+        AssertUnchanged(repositoryDirectory, seeded);
+    }
+
+    private static IReadOnlyList<string> WebAppTemplateFiles =>
+        TemplateManifest.For(ProjectType.Parse("webApp").Value).Files;
+
+    /// <summary>The repository directory exactly as the executable prints it: the run's current directory plus the name.</summary>
+    private static string RepositoryDirectoryIn(StubToolSandbox sandbox) => Path.Combine(sandbox.WorkingDirectory, RepositoryName);
+
+    /// <summary>
+    /// Pre-seeds <c>&lt;work&gt;/&lt;repo&gt;</c> with a customized <see cref="CustomizedTemplateFile"/> (a manifest file)
+    /// and an <see cref="UnrelatedFile"/> that belongs to no manifest, so the run takes the existing-local path.
+    /// </summary>
+    private static string SeedExistingLocalRepository(StubToolSandbox sandbox)
+    {
+        var repositoryDirectory = Directory.CreateDirectory(RepositoryDirectoryIn(sandbox)).FullName;
+        File.WriteAllText(Path.Combine(repositoryDirectory, CustomizedTemplateFile), "# My customized CLAUDE.md\r\nKeep this as-is.\r\n");
+        File.WriteAllText(Path.Combine(repositoryDirectory, UnrelatedFile), "# standalone-demo\nAn unrelated README.\n");
+        return repositoryDirectory;
+    }
+
+    private static List<string> StandardOutputLines(ExternalProcessResult result) =>
+        [.. result.StandardOutput.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n')];
+
+    /// <summary>Lists every file under <paramref name="directory"/> as a forward-slash path relative to it.</summary>
+    private static List<string> RelativeFiles(string directory) =>
+        [.. Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+            .Select(file => Path.GetRelativePath(directory, file).Replace(Path.DirectorySeparatorChar, '/'))];
+
+    private static Dictionary<string, byte[]> Snapshot(string directory) =>
+        RelativeFiles(directory).ToDictionary(
+            file => file,
+            file => File.ReadAllBytes(Path.Combine(directory, file)),
+            StringComparer.Ordinal);
+
+    private static void AssertUnchanged(string directory, IReadOnlyDictionary<string, byte[]> snapshot)
+    {
+        foreach (var (file, bytes) in snapshot)
         {
-            (await File.ReadAllTextAsync(file)).Should().NotContain("{{", "'{0}' must have every token resolved", file);
+            File.ReadAllBytes(Path.Combine(directory, file)).Should().Equal(bytes, "'{0}' must stay byte-identical", file);
         }
     }
+
+    private static async Task AssertEveryTokenResolvedAsync(string directory, IEnumerable<string> files)
+    {
+        foreach (var file in files)
+        {
+            (await File.ReadAllTextAsync(Path.Combine(directory, file)))
+                .Should().NotContain("{{", "'{0}' must have every token resolved", file);
+        }
+    }
+
+    private Task<ExternalProcessResult> RunScaffoldAsync(StubToolSandbox sandbox) =>
+        RunExecutableAsync(["--type", "webApp", "--repo", RepositoryName], sandbox);
 
     private async Task<ExternalProcessResult> RunExecutableAsync(IReadOnlyList<string> arguments)
     {

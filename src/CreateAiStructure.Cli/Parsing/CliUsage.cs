@@ -9,7 +9,7 @@ public static class CliUsage
 
         Options:
           --type <type>     The project type to scaffold (case-insensitive). Also accepts --type=<type>.
-          --repo <name>     The name of the repository to create. Also accepts --repo=<name>.
+          --repo <name>     The name of the repository to create or update. Also accepts --repo=<name>.
           -h|--help         Show this help text and exit.
           -v|--version      Show the tool version and exit.
 
