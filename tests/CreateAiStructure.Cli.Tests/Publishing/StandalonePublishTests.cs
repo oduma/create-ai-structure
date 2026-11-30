@@ -92,6 +92,7 @@ public sealed class StandalonePublishTests : IClassFixture<StandalonePublishFixt
 
         result.ExitCode.Should().Be(CliExitCodes.Success, "{0}", result.Describe());
         result.StandardOutput.Should().Contain(T3AppLauncher.ImportReminderMessage, "{0}", result.Describe());
+        result.StandardOutput.Should().Contain(CliOutputFormatter.ChangesCommittedMessage, "{0}", result.Describe());
         result.StandardOutput.Should()
             .Contain(CliOutputFormatter.T3AlreadyRunningMessage, "the t3 shim must keep the launcher off its cold-start path")
             .And.NotContain(CliOutputFormatter.T3StartedMessage, "no real T3 Code desktop app may be started");

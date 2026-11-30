@@ -171,6 +171,7 @@ public class CliRunnerTests
         _out.ToString().Should().Be(Lines(
             @"Repository created at C:\work\my-app",
             "Materialized 3 files.",
+            "Committed and pushed scaffold changes to origin/main.",
             t3Status,
             Reminder));
         _error.ToString().Should().BeEmpty();

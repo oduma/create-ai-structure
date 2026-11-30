@@ -57,6 +57,7 @@ public sealed class InProcessScaffoldTests : IDisposable
         ReadLines(_out.ToString()).Should().Equal(
             $"Repository created at {RepositoryDirectory}",
             $"Materialized {expectedFileCount} files.",
+            CliOutputFormatter.ChangesCommittedMessage,
             CliOutputFormatter.T3AlreadyRunningMessage,
             T3AppLauncher.ImportReminderMessage);
     }
