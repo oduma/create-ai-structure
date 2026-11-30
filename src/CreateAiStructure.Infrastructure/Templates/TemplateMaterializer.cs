@@ -6,23 +6,56 @@ using CreateAiStructure.Domain.Templates;
 namespace CreateAiStructure.Infrastructure.Templates;
 
 /// <summary>
-/// Materializes a <see cref="TemplateManifest"/> into a target directory in two phases (Epic #2 FR-4):
+/// Materializes a <see cref="TemplateManifest"/> into a target directory in two phases (Epic #2 FR-4, Epic #43):
 /// a pre-flight phase that validates and renders every file in memory with zero writes, then a write phase.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Two modes share the same pre-flight and write phases:
+/// <list type="bullet">
+/// <item><description>
+/// <see cref="MaterializeAsync(TemplateManifest, TemplateRenderContext, string, CancellationToken)"/> (strict) fails
+/// with <c>TemplateMaterializer.TargetFileAlreadyExists</c> when any destination already exists.
+/// </description></item>
+/// <item><description>
+/// <see cref="MaterializeMissingAsync(TemplateManifest, TemplateRenderContext, string, CancellationToken)"/>
+/// (incremental) reports existing destinations as skipped without reading, rendering or overwriting them, writes only
+/// the missing files, and creates no directory and writes nothing when every file already exists. It also rejects a
+/// target root that is an existing file with <c>TemplateMaterializer.InvalidTargetDirectory</c>. Before reading a
+/// missing file it rejects a destination that is an existing directory
+/// (<c>TemplateMaterializer.TargetPathIsDirectory</c>) and a destination whose ancestor beneath the target root is an
+/// existing file (<c>TemplateMaterializer.AncestorPathIsFile</c>, nearest ancestor first), and it maps an
+/// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> thrown by any existence probe to
+/// <c>TemplateMaterializer.FileSystemAccessFailed</c> naming the inspected path.
+/// </description></item>
+/// </list>
+/// </para>
+/// <para>
 /// The pre-flight phase rejects unsafe template paths, two template paths that resolve to the same destination
-/// (compared case-insensitively on every OS, <c>TemplateMaterializer.DuplicateDestination</c>), and destinations that
-/// already exist, before any directory is created or any file is written.
-/// All filesystem access goes through <see cref="IFileSystem"/>. Cancellation is never mapped to a failure result:
-/// an <see cref="OperationCanceledException"/> always propagates to the caller.
+/// (compared case-insensitively on every OS, <c>TemplateMaterializer.DuplicateDestination</c>; checked before any
+/// existence probe), and, in strict mode, destinations that already exist, before any directory is created or any
+/// file is written. Cancellation is never mapped to a failure result: an <see cref="OperationCanceledException"/>
+/// always propagates to the caller.
+/// </para>
+/// <para>
+/// Frozen <see cref="IFileSystem"/> boundary: all filesystem access goes through <see cref="IFileSystem"/>; this class
+/// makes no direct <c>System.IO.File</c> or <c>System.IO.Directory</c> calls. Path-string guarantees (normalization,
+/// containment, duplicate detection) and <see cref="IFileSystem"/>-level guarantees (existence probes, skip/refuse
+/// decisions, write-failure mapping) are enforced here. OS-level symlink/junction reparse-point rejection (Phase 6
+/// Note D1) and atomic <c>FileMode.CreateNew</c> time-of-check/time-of-use hardening (Note D2) are owned by the
+/// <see cref="IFileSystem"/> implementation (<c>SystemFileSystem</c>).
+/// </para>
 /// </remarks>
-public sealed class TemplateMaterializer : ITemplateMaterializer
+public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTemplateMaterializer
 {
     private const string TargetDirectoryRequiredCode = "TemplateMaterializer.TargetDirectoryRequired";
     private const string InvalidTargetDirectoryCode = "TemplateMaterializer.InvalidTargetDirectory";
     private const string DuplicateDestinationCode = "TemplateMaterializer.DuplicateDestination";
     private const string TargetFileAlreadyExistsCode = "TemplateMaterializer.TargetFileAlreadyExists";
     private const string WriteFailedCode = "TemplateMaterializer.WriteFailed";
+    private const string TargetPathIsDirectoryCode = "TemplateMaterializer.TargetPathIsDirectory";
+    private const string AncestorPathIsFileCode = "TemplateMaterializer.AncestorPathIsFile";
+    private const string FileSystemAccessFailedCode = "TemplateMaterializer.FileSystemAccessFailed";
 
     /// <summary>
     /// The exception types <see cref="Path.GetFullPath(string)"/> raises for a target directory it cannot normalize.
@@ -69,6 +102,20 @@ public sealed class TemplateMaterializer : ITemplateMaterializer
         return MaterializeAsync(manifest.Files, context, targetDirectory, cancellationToken);
     }
 
+    /// <inheritdoc />
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="manifest"/> or <paramref name="context"/> is null.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
+    public Task<Result<TemplateMaterializationResult>> MaterializeMissingAsync(
+        TemplateManifest manifest,
+        TemplateRenderContext context,
+        string targetDirectory,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+
+        return MaterializeMissingAsync(manifest.Files, context, targetDirectory, cancellationToken);
+    }
+
     /// <summary>
     /// Materializes <paramref name="relativePaths"/> into <paramref name="targetDirectory"/>. The public overload
     /// delegates here with <see cref="TemplateManifest.Files"/>; tests use this seam to supply unsafe paths.
@@ -92,19 +139,10 @@ public sealed class TemplateMaterializer : ITemplateMaterializer
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (string.IsNullOrWhiteSpace(targetDirectory))
+        var root = NormalizeTargetDirectory(targetDirectory);
+        if (root.IsFailure)
         {
-            return Fail(TargetDirectoryRequiredCode, "A target directory is required.");
-        }
-
-        string normalizedRoot;
-        try
-        {
-            normalizedRoot = Path.GetFullPath(targetDirectory);
-        }
-        catch (Exception ex) when (IsInvalidTargetDirectoryException(ex))
-        {
-            return Fail(InvalidTargetDirectoryCode, $"Target directory '{targetDirectory}' is invalid: {ex.Message}");
+            return Result<IReadOnlyList<string>>.Failure(root.Error);
         }
 
         // Phase A: validate, read and render every file in memory. No directory is created and nothing is written.
@@ -116,22 +154,15 @@ public sealed class TemplateMaterializer : ITemplateMaterializer
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var destination = TemplatePathGuard.ResolveDestinationPath(normalizedRoot, relativePath);
+            var destination = ResolveUniqueDestination(root.Value, relativePath, destinations);
             if (destination.IsFailure)
             {
                 return Result<IReadOnlyList<string>>.Failure(destination.Error);
             }
 
-            if (!destinations.Add(destination.Value))
-            {
-                return Fail(
-                    DuplicateDestinationCode,
-                    $"Template path '{relativePath}' resolves to destination '{destination.Value}', which another template path already targets.");
-            }
-
             if (_fileSystem.FileExists(destination.Value))
             {
-                return Fail(
+                return Fail<IReadOnlyList<string>>(
                     TargetFileAlreadyExistsCode,
                     $"Target file '{destination.Value}' already exists; refusing to overwrite '{relativePath}'.");
             }
@@ -146,6 +177,231 @@ public sealed class TemplateMaterializer : ITemplateMaterializer
         }
 
         // Phase B: create parent directories and write the rendered files in order.
+        var written = await WritePendingAsync(pendingWrites, cancellationToken);
+        return written.IsSuccess
+            ? Result<IReadOnlyList<string>>.Success(Array.AsReadOnly(written.Value))
+            : Result<IReadOnlyList<string>>.Failure(written.Error);
+    }
+
+    /// <summary>
+    /// Incrementally materializes <paramref name="relativePaths"/> into <paramref name="targetDirectory"/>: existing
+    /// destinations are skipped without being read, rendered or overwritten, and only missing files are written. The
+    /// public overload delegates here with <see cref="TemplateManifest.Files"/>; tests use this seam to supply unsafe
+    /// paths.
+    /// </summary>
+    /// <param name="relativePaths">The forward-slash relative template paths, in write order.</param>
+    /// <param name="context">The values used to replace the template tokens.</param>
+    /// <param name="targetDirectory">The directory the missing files are written into.</param>
+    /// <param name="cancellationToken">A token that cancels the operation.</param>
+    /// <returns>
+    /// The normalized full paths of the written and skipped files, each in input order, disjoint, and together
+    /// covering every input path; or the first failure encountered, in which case nothing has been written unless the
+    /// failure is <c>TemplateMaterializer.WriteFailed</c> (no rollback). Phase A failures specific to this mode are
+    /// <c>TemplateMaterializer.TargetPathIsDirectory</c>, <c>TemplateMaterializer.AncestorPathIsFile</c> and
+    /// <c>TemplateMaterializer.FileSystemAccessFailed</c>.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="context"/> is null.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
+    internal async Task<Result<TemplateMaterializationResult>> MaterializeMissingAsync(
+        IReadOnlyList<string> relativePaths,
+        TemplateRenderContext context,
+        string targetDirectory,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var root = NormalizeTargetDirectory(targetDirectory);
+        if (root.IsFailure)
+        {
+            return Result<TemplateMaterializationResult>.Failure(root.Error);
+        }
+
+        var rootIsFile = Probe(_fileSystem.FileExists, root.Value);
+        if (rootIsFile.IsFailure)
+        {
+            return Result<TemplateMaterializationResult>.Failure(rootIsFile.Error);
+        }
+
+        if (rootIsFile.Value)
+        {
+            return Fail<TemplateMaterializationResult>(
+                InvalidTargetDirectoryCode,
+                $"Target directory '{root.Value}' is an existing file.");
+        }
+
+        // Phase A: validate every path, skip existing destinations, and read and render only the missing files in
+        // memory. No directory is created and nothing is written. Duplicates are rejected before the existence probe.
+        var pendingWrites = new List<(string Destination, string Content)>(relativePaths.Count);
+        var skippedPaths = new List<string>();
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var relativePath in relativePaths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var destination = ResolveUniqueDestination(root.Value, relativePath, destinations);
+            if (destination.IsFailure)
+            {
+                return Result<TemplateMaterializationResult>.Failure(destination.Error);
+            }
+
+            var exists = Probe(_fileSystem.FileExists, destination.Value);
+            if (exists.IsFailure)
+            {
+                return Result<TemplateMaterializationResult>.Failure(exists.Error);
+            }
+
+            if (exists.Value)
+            {
+                skippedPaths.Add(destination.Value);
+                continue;
+            }
+
+            var writable = EnsureMissingDestinationIsWritable(root.Value, destination.Value, relativePath);
+            if (writable.IsFailure)
+            {
+                return Result<TemplateMaterializationResult>.Failure(writable.Error);
+            }
+
+            var content = await _resourceProvider.ReadTemplateAsync(relativePath, cancellationToken);
+            if (content.IsFailure)
+            {
+                return Result<TemplateMaterializationResult>.Failure(content.Error);
+            }
+
+            pendingWrites.Add((destination.Value, _renderer.Render(content.Value, context)));
+        }
+
+        var skipped = Array.AsReadOnly(skippedPaths.ToArray());
+        if (pendingWrites.Count == 0)
+        {
+            return Result<TemplateMaterializationResult>.Success(
+                new TemplateMaterializationResult(Array.AsReadOnly(Array.Empty<string>()), skipped));
+        }
+
+        // Phase B: create parent directories and write the missing files in order.
+        var written = await WritePendingAsync(pendingWrites, cancellationToken);
+        return written.IsSuccess
+            ? Result<TemplateMaterializationResult>.Success(
+                new TemplateMaterializationResult(Array.AsReadOnly(written.Value), skipped))
+            : Result<TemplateMaterializationResult>.Failure(written.Error);
+    }
+
+    /// <summary>
+    /// Normalizes <paramref name="targetDirectory"/> to a full path, failing with
+    /// <c>TemplateMaterializer.TargetDirectoryRequired</c> when it is blank and
+    /// <c>TemplateMaterializer.InvalidTargetDirectory</c> when it cannot be normalized.
+    /// </summary>
+    private static Result<string> NormalizeTargetDirectory(string targetDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(targetDirectory))
+        {
+            return Fail<string>(TargetDirectoryRequiredCode, "A target directory is required.");
+        }
+
+        try
+        {
+            return Result<string>.Success(Path.GetFullPath(targetDirectory));
+        }
+        catch (Exception ex) when (IsInvalidTargetDirectoryException(ex))
+        {
+            return Fail<string>(InvalidTargetDirectoryCode, $"Target directory '{targetDirectory}' is invalid: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Resolves <paramref name="relativePath"/> under <paramref name="normalizedRoot"/> and records it in
+    /// <paramref name="destinations"/>, failing with the path guard's error for an unsafe path or with
+    /// <c>TemplateMaterializer.DuplicateDestination</c> when another path already targets the same destination.
+    /// </summary>
+    private static Result<string> ResolveUniqueDestination(
+        string normalizedRoot,
+        string relativePath,
+        HashSet<string> destinations)
+    {
+        var destination = TemplatePathGuard.ResolveDestinationPath(normalizedRoot, relativePath);
+        if (destination.IsFailure || destinations.Add(destination.Value))
+        {
+            return destination;
+        }
+
+        return Fail<string>(
+            DuplicateDestinationCode,
+            $"Template path '{relativePath}' resolves to destination '{destination.Value}', which another template path already targets.");
+    }
+
+    /// <summary>
+    /// Verifies that a missing <paramref name="destination"/> can be created: it must not be an existing directory
+    /// (<c>TemplateMaterializer.TargetPathIsDirectory</c>) and no ancestor strictly beneath
+    /// <paramref name="normalizedRoot"/> may be an existing file (<c>TemplateMaterializer.AncestorPathIsFile</c>),
+    /// probing the nearest ancestor first. Probe failures map to <c>TemplateMaterializer.FileSystemAccessFailed</c>.
+    /// </summary>
+    private Result EnsureMissingDestinationIsWritable(string normalizedRoot, string destination, string relativePath)
+    {
+        var isDirectory = Probe(_fileSystem.DirectoryExists, destination);
+        if (isDirectory.IsFailure)
+        {
+            return Result.Failure(isDirectory.Error);
+        }
+
+        if (isDirectory.Value)
+        {
+            return Result.Failure(new DomainError(
+                TargetPathIsDirectoryCode,
+                $"Target path '{destination}' for '{relativePath}' is an existing directory."));
+        }
+
+        for (var ancestor = Path.GetDirectoryName(destination)!;
+             TemplatePathGuard.IsContained(normalizedRoot, ancestor);
+             ancestor = Path.GetDirectoryName(ancestor)!)
+        {
+            var ancestorIsFile = Probe(_fileSystem.FileExists, ancestor);
+            if (ancestorIsFile.IsFailure)
+            {
+                return Result.Failure(ancestorIsFile.Error);
+            }
+
+            if (ancestorIsFile.Value)
+            {
+                return Result.Failure(new DomainError(
+                    AncestorPathIsFileCode,
+                    $"Ancestor path '{ancestor}' of '{relativePath}' is an existing file."));
+            }
+        }
+
+        return Result.Success();
+    }
+
+    /// <summary>
+    /// Runs an existence <paramref name="probe"/> against <paramref name="path"/>, mapping <see cref="IOException"/> and
+    /// <see cref="UnauthorizedAccessException"/> to <c>TemplateMaterializer.FileSystemAccessFailed</c>. Cancellation
+    /// always propagates.
+    /// </summary>
+    private static Result<bool> Probe(Func<string, bool> probe, string path)
+    {
+        try
+        {
+            return Result<bool>.Success(probe(path));
+        }
+        catch (IOException ex)
+        {
+            return ProbeFailed(path, ex);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return ProbeFailed(path, ex);
+        }
+    }
+
+    /// <summary>
+    /// Creates each parent directory and writes each rendered file in order, mapping <see cref="IOException"/> and
+    /// <see cref="UnauthorizedAccessException"/> to <c>TemplateMaterializer.WriteFailed</c> and stopping at the first
+    /// failure without rollback. Cancellation always propagates.
+    /// </summary>
+    private async Task<Result<string[]>> WritePendingAsync(
+        List<(string Destination, string Content)> pendingWrites,
+        CancellationToken cancellationToken)
+    {
         var writtenPaths = new string[pendingWrites.Count];
         for (var index = 0; index < pendingWrites.Count; index++)
         {
@@ -169,15 +425,18 @@ public sealed class TemplateMaterializer : ITemplateMaterializer
             writtenPaths[index] = pending.Destination;
         }
 
-        return Result<IReadOnlyList<string>>.Success(Array.AsReadOnly(writtenPaths));
+        return Result<string[]>.Success(writtenPaths);
     }
 
     private static bool IsInvalidTargetDirectoryException(Exception exception) =>
         Array.Exists(InvalidTargetDirectoryExceptionTypes, type => type.IsInstanceOfType(exception));
 
-    private static Result<IReadOnlyList<string>> WriteFailed(string destination, Exception exception) =>
-        Fail(WriteFailedCode, $"Failed to write '{destination}': {exception.Message}");
+    private static Result<string[]> WriteFailed(string destination, Exception exception) =>
+        Fail<string[]>(WriteFailedCode, $"Failed to write '{destination}': {exception.Message}");
 
-    private static Result<IReadOnlyList<string>> Fail(string code, string message) =>
-        Result<IReadOnlyList<string>>.Failure(new DomainError(code, message));
+    private static Result<bool> ProbeFailed(string path, Exception exception) =>
+        Fail<bool>(FileSystemAccessFailedCode, $"Failed to inspect '{path}': {exception.Message}");
+
+    private static Result<T> Fail<T>(string code, string message) =>
+        Result<T>.Failure(new DomainError(code, message));
 }
