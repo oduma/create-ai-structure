@@ -18,6 +18,12 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
     private const string RemoteOriginStep = "git remote get-url origin";
     private const string StatusStep = "git status --porcelain";
     private const string EmptyPlaceholder = "<empty>";
+    private const string GhTool = "gh";
+    private const string GhApiUserStep = "gh api user";
+    private const string RepositoryCloneStep = "gh repo clone";
+    private const string RepositoryCreateStep = "gh repo create";
+    private const string DefaultBranchStep = "git branch -M main";
+    private const string NotFoundMarker = "HTTP 404";
 
     private readonly IProcessRunner _processRunner;
     private readonly IFileSystem _fileSystem;
@@ -182,11 +188,9 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
 
         if (!RemoteOriginSlugParser.TryParse(remote.StandardOutput, out var slug))
         {
-            var redacted = RemoteUrlRedactor.Redact(remote.StandardOutput).Trim();
-            var displayValue = redacted.Length == 0 ? EmptyPlaceholder : redacted;
             return Result<string>.Failure(new DomainError(
                 ProvisioningErrorCodes.RemoteOriginInvalid,
-                $"The 'origin' remote URL '{displayValue}' could not be parsed into an owner/repo slug."));
+                $"The 'origin' remote URL '{ToDisplayValue(remote.StandardOutput)}' could not be parsed into an owner/repo slug."));
         }
 
         return Result<string>.Success(slug);
@@ -215,19 +219,176 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
     }
 
     /// <summary>
-    /// Provisions the repository from GitHub (clone an existing remote or create a new one).
+    /// Provisions the repository from GitHub: clones the authenticated user's existing repository (FR-5), or creates
+    /// it when the lookup reports <c>HTTP 404</c> (FR-6). Any other lookup failure is reported and never falls through
+    /// to creation.
     /// </summary>
-    /// <remarks>Temporary stub: sub-issue #58 replaces it with the FR-5/FR-6 remote and create paths.</remarks>
-    private static Task<Result<RepositoryPreparationResult>> ProvisionFromGitHubAsync(
+    private async Task<Result<RepositoryPreparationResult>> ProvisionFromGitHubAsync(
         RepositoryName repositoryName,
         string workingDirectory,
         string childDirectory,
         CancellationToken cancellationToken)
     {
-        _ = (repositoryName, workingDirectory, childDirectory, cancellationToken);
-        return Task.FromResult(Fail(
-            ProvisioningErrorCodes.RepositoryCreateFailed,
-            "Remote repository provisioning is not yet implemented."));
+        var owner = await ResolveAuthenticatedOwnerAsync(workingDirectory, cancellationToken).ConfigureAwait(false);
+        if (owner.IsFailure)
+        {
+            return Result<RepositoryPreparationResult>.Failure(owner.Error);
+        }
+
+        var reposPath = $"repos/{owner.Value}/{repositoryName.Value}";
+        var lookup = await RunGhAsync(["api", reposPath, "--jq", ".full_name"], workingDirectory, cancellationToken)
+            .ConfigureAwait(false);
+        if (lookup.Succeeded)
+        {
+            return await CloneExistingRemoteAsync(
+                repositoryName,
+                lookup.StandardOutput,
+                workingDirectory,
+                childDirectory,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (lookup.StandardError.Contains(NotFoundMarker, StringComparison.OrdinalIgnoreCase))
+        {
+            return await CreateRemoteAsync(repositoryName, workingDirectory, childDirectory, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return Fail(
+            ProvisioningErrorCodes.RemoteRepositoryLookupFailed,
+            SubprocessDiagnostics.Describe($"gh api {reposPath}", lookup));
+    }
+
+    /// <summary>
+    /// Resolves the authenticated GitHub login via <c>gh api user</c> and validates it as a safe owner segment.
+    /// </summary>
+    private async Task<Result<string>> ResolveAuthenticatedOwnerAsync(
+        string workingDirectory,
+        CancellationToken cancellationToken)
+    {
+        var user = await RunGhAsync(["api", "user", "--jq", ".login"], workingDirectory, cancellationToken)
+            .ConfigureAwait(false);
+        if (!user.Succeeded)
+        {
+            return Result<string>.Failure(new DomainError(
+                ProvisioningErrorCodes.GitHubUserLookupFailed,
+                SubprocessDiagnostics.Describe(GhApiUserStep, user)));
+        }
+
+        var owner = user.StandardOutput.Trim();
+        if (!RemoteOriginSlugParser.IsValidSegment(owner))
+        {
+            return Result<string>.Failure(new DomainError(
+                ProvisioningErrorCodes.GitHubUserLookupFailed,
+                $"The GitHub login '{ToDisplayValue(user.StandardOutput)}' returned by '{GhApiUserStep}' is not a valid owner name."));
+        }
+
+        return Result<string>.Success(owner);
+    }
+
+    /// <summary>
+    /// FR-5: clones the existing remote named by <paramref name="fullName"/>, validates its <c>origin</c> and
+    /// synchronizes its <c>main</c> branch.
+    /// </summary>
+    private async Task<Result<RepositoryPreparationResult>> CloneExistingRemoteAsync(
+        RepositoryName repositoryName,
+        string fullName,
+        string workingDirectory,
+        string childDirectory,
+        CancellationToken cancellationToken)
+    {
+        if (!RemoteOriginSlugParser.TryParseSlug(fullName, out var remoteSlug))
+        {
+            return Fail(
+                ProvisioningErrorCodes.RemoteRepositoryLookupFailed,
+                $"The repository full name '{ToDisplayValue(fullName)}' returned by GitHub is not a valid owner/repo slug.");
+        }
+
+        var clone = await RunGhAsync(["repo", "clone", remoteSlug, repositoryName.Value], workingDirectory, cancellationToken)
+            .ConfigureAwait(false);
+        if (!clone.Succeeded)
+        {
+            return Fail(ProvisioningErrorCodes.RepositoryCloneFailed, SubprocessDiagnostics.Describe(RepositoryCloneStep, clone));
+        }
+
+        if (!_fileSystem.DirectoryExists(childDirectory))
+        {
+            return CloneDirectoryMissing(childDirectory, RepositoryCloneStep);
+        }
+
+        var slug = await ResolveOriginSlugAsync(childDirectory, cancellationToken).ConfigureAwait(false);
+        if (slug.IsFailure)
+        {
+            return Result<RepositoryPreparationResult>.Failure(slug.Error);
+        }
+
+        var sync = await _synchronizer.SynchronizeAsync(childDirectory, cancellationToken).ConfigureAwait(false);
+        if (sync.IsFailure)
+        {
+            return Result<RepositoryPreparationResult>.Failure(sync.Error);
+        }
+
+        return Result<RepositoryPreparationResult>.Success(new RepositoryPreparationResult(
+            childDirectory,
+            slug.Value,
+            RepositoryProvisioningMode.ClonedExistingRemote));
+    }
+
+    /// <summary>
+    /// FR-6: creates and clones a new public repository, renames its default branch to <c>main</c> and validates
+    /// its <c>origin</c>.
+    /// </summary>
+    private async Task<Result<RepositoryPreparationResult>> CreateRemoteAsync(
+        RepositoryName repositoryName,
+        string workingDirectory,
+        string childDirectory,
+        CancellationToken cancellationToken)
+    {
+        var create = await RunGhAsync(
+            ["repo", "create", "--public", "--clone", "--", repositoryName.Value],
+            workingDirectory,
+            cancellationToken).ConfigureAwait(false);
+        if (!create.Succeeded)
+        {
+            return Fail(ProvisioningErrorCodes.RepositoryCreateFailed, SubprocessDiagnostics.Describe(RepositoryCreateStep, create));
+        }
+
+        if (!_fileSystem.DirectoryExists(childDirectory))
+        {
+            return CloneDirectoryMissing(childDirectory, RepositoryCreateStep);
+        }
+
+        var branch = await RunGitAsync(["branch", "-M", "main"], childDirectory, cancellationToken).ConfigureAwait(false);
+        if (!branch.Succeeded)
+        {
+            return Fail(ProvisioningErrorCodes.DefaultBranchSetupFailed, SubprocessDiagnostics.Describe(DefaultBranchStep, branch));
+        }
+
+        var slug = await ResolveOriginSlugAsync(childDirectory, cancellationToken).ConfigureAwait(false);
+        if (slug.IsFailure)
+        {
+            return Result<RepositoryPreparationResult>.Failure(slug.Error);
+        }
+
+        return Result<RepositoryPreparationResult>.Success(new RepositoryPreparationResult(
+            childDirectory,
+            slug.Value,
+            RepositoryProvisioningMode.Created));
+    }
+
+    private static Result<RepositoryPreparationResult> CloneDirectoryMissing(string childDirectory, string step) =>
+        Fail(
+            ProvisioningErrorCodes.CloneDirectoryNotFound,
+            $"The clone directory '{childDirectory}' was not found after '{step}' succeeded.");
+
+    /// <summary>
+    /// Makes raw process output safe to echo in a diagnostic: credentials and control characters (including CR/LF)
+    /// are redacted, surrounding whitespace is trimmed, and a blank value is shown as <c>&lt;empty&gt;</c>.
+    /// </summary>
+    private static string ToDisplayValue(string rawValue)
+    {
+        var redacted = RemoteUrlRedactor.Redact(rawValue).Trim();
+        return redacted.Length == 0 ? EmptyPlaceholder : redacted;
     }
 
     /// <summary>
@@ -253,6 +414,12 @@ public sealed class RepositoryPreparer : IRepositoryPreparer
         string repositoryDirectory,
         CancellationToken cancellationToken) =>
         _processRunner.RunAsync(new ProcessExecutionRequest(GitTool, arguments, repositoryDirectory), cancellationToken);
+
+    private Task<ProcessExecutionResult> RunGhAsync(
+        IReadOnlyList<string> arguments,
+        string workingDirectory,
+        CancellationToken cancellationToken) =>
+        _processRunner.RunAsync(new ProcessExecutionRequest(GhTool, arguments, workingDirectory), cancellationToken);
 
     private static Result<RepositoryPreparationResult> Fail(string code, string message) =>
         Result<RepositoryPreparationResult>.Failure(new DomainError(code, message));

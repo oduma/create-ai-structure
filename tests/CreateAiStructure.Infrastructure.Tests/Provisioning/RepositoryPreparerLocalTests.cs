@@ -527,24 +527,4 @@ public class RepositoryPreparerLocalTests
         await act.Should().ThrowAsync<OperationCanceledException>();
         ShouldHaveRunExactly(Child, expected);
     }
-
-    // ----- Temporary: remote/create path stub ----------------------------------------------
-
-    // TEMPORARY: sub-issue #58 replaces the ProvisionFromGitHubAsync stub with the real remote/create path
-    // (FR-5/FR-6) and deletes this test.
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PrepareRepositoryAsync_Temporary_RemotePathStub(bool childDirectoryExistsButIsEmpty)
-    {
-        _fileSystem.DirectoryExists(Parent).Returns(true);
-        _fileSystem.DirectoryExists(Child).Returns(childDirectoryExistsButIsEmpty);
-        _fileSystem.HasEntries(Child).Returns(false);
-
-        var result = await ActAsync(Parent);
-
-        ShouldBeFailure(result, ProvisioningErrorCodes.RepositoryCreateFailed);
-        result.Error.Message.Should().Contain("not yet implemented");
-        ShouldNotHaveRunAnything();
-    }
 }
