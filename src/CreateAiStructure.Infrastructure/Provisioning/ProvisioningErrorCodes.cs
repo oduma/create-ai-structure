@@ -1,7 +1,8 @@
 namespace CreateAiStructure.Infrastructure.Provisioning;
 
 /// <summary>
-/// Stable, machine-readable <see cref="Domain.Common.DomainError"/> codes produced by repository provisioning (FR-4 and FR-5).
+/// Stable, machine-readable <see cref="Domain.Common.DomainError"/> codes produced by repository provisioning:
+/// workspace preparation for new, existing-local and remote repositories, and idempotent finalization.
 /// </summary>
 internal static class ProvisioningErrorCodes
 {
@@ -43,4 +44,43 @@ internal static class ProvisioningErrorCodes
 
     /// <summary><c>git push -u origin main</c> exited with a non-zero code.</summary>
     public const string GitPushFailed = "Provisioning.GitPushFailed";
+
+    /// <summary>A file-system operation (enumerating or inspecting a directory) threw an I/O or access exception.</summary>
+    public const string FileSystemAccessFailed = "Provisioning.FileSystemAccessFailed";
+
+    /// <summary>A directory matching the repository name exists in the working directory but is empty.</summary>
+    public const string EmptyMatchingWorkingDirectory = "Provisioning.EmptyMatchingWorkingDirectory";
+
+    /// <summary><c>git rev-parse --is-inside-work-tree</c> reported that the directory is not a Git repository.</summary>
+    public const string NotAGitRepository = "Provisioning.NotAGitRepository";
+
+    /// <summary><c>git status --porcelain</c> exited with a non-zero code.</summary>
+    public const string GitStatusFailed = "Provisioning.GitStatusFailed";
+
+    /// <summary><c>git status --porcelain</c> reported uncommitted changes in the working tree.</summary>
+    public const string WorkingTreeDirty = "Provisioning.WorkingTreeDirty";
+
+    /// <summary><c>git fetch origin</c> exited with a non-zero code.</summary>
+    public const string GitFetchFailed = "Provisioning.GitFetchFailed";
+
+    /// <summary>The <c>origin/main</c> remote branch does not exist after fetching.</summary>
+    public const string OriginMainNotFound = "Provisioning.OriginMainNotFound";
+
+    /// <summary><c>git checkout main</c> exited with a non-zero code.</summary>
+    public const string GitCheckoutFailed = "Provisioning.GitCheckoutFailed";
+
+    /// <summary><c>git pull --ff-only origin main</c> exited with a non-zero code.</summary>
+    public const string GitPullFailed = "Provisioning.GitPullFailed";
+
+    /// <summary><c>gh api user</c> exited with a non-zero code or returned no login.</summary>
+    public const string GitHubUserLookupFailed = "Provisioning.GitHubUserLookupFailed";
+
+    /// <summary><c>gh api repos/{owner}/{repo}</c> exited with a non-zero code or returned an invalid <c>full_name</c>.</summary>
+    public const string RemoteRepositoryLookupFailed = "Provisioning.RemoteRepositoryLookupFailed";
+
+    /// <summary><c>gh repo clone</c> exited with a non-zero code.</summary>
+    public const string RepositoryCloneFailed = "Provisioning.RepositoryCloneFailed";
+
+    /// <summary><c>git diff --cached --quiet</c> exited with a code other than 0 (no changes) or 1 (changes staged).</summary>
+    public const string GitDiffCheckFailed = "Provisioning.GitDiffCheckFailed";
 }

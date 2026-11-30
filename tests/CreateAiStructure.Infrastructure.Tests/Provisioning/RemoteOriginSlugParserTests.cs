@@ -84,4 +84,74 @@ public class RemoteOriginSlugParserTests
         parsed.Should().BeFalse();
         slug.Should().BeEmpty();
     }
+
+    [Theory]
+    [InlineData("octo")]
+    [InlineData("My-Repo")]
+    [InlineData("a.b_c-d")]
+    [InlineData("A1")]
+    [InlineData(".github")]
+    [InlineData("x..y")]
+    public void IsValidSegment_accepts_ascii_names_of_letters_digits_dot_underscore_and_hyphen(string segment)
+    {
+        RemoteOriginSlugParser.IsValidSegment(segment).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("-flag")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("a b")]
+    [InlineData("a%2Fb")]
+    [InlineData("a\tb")]
+    [InlineData("a\nb")]
+    [InlineData("ŕepo")]
+    [InlineData("a/b")]
+    [InlineData(" a")]
+    public void IsValidSegment_rejects_null_empty_unsafe_or_non_ascii_segments(string? segment)
+    {
+        RemoteOriginSlugParser.IsValidSegment(segment).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("octo/repo", "octo/repo")]
+    [InlineData("  Octo/My.Repo \n", "Octo/My.Repo")]
+    [InlineData("a-b/c_d", "a-b/c_d")]
+    public void TryParseSlug_accepts_owner_slash_repo_and_outputs_trimmed_case_preserved_slug(
+        string candidate, string expected)
+    {
+        var parsed = RemoteOriginSlugParser.TryParseSlug(candidate, out var slug);
+
+        parsed.Should().BeTrue();
+        slug.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("octo")]
+    [InlineData("octo/")]
+    [InlineData("/repo")]
+    [InlineData("octo/repo/extra")]
+    [InlineData("octo//repo")]
+    [InlineData("-octo/repo")]
+    [InlineData("octo/-repo")]
+    [InlineData("./repo")]
+    [InlineData("octo/..")]
+    [InlineData("oc to/repo")]
+    [InlineData("octo/re%70o")]
+    [InlineData("octo/rep\u0007o")]
+    [InlineData("ōcto/repo")]
+    [InlineData("https://github.com/octo/repo")]
+    public void TryParseSlug_rejects_invalid_candidates_and_returns_empty_slug(string? candidate)
+    {
+        var parsed = RemoteOriginSlugParser.TryParseSlug(candidate, out var slug);
+
+        parsed.Should().BeFalse();
+        slug.Should().Be(string.Empty);
+    }
 }
