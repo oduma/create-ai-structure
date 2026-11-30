@@ -10,37 +10,43 @@ using CreateAiStructure.Domain.Workflow;
 namespace CreateAiStructure.Application.Orchestration;
 
 /// <summary>
-/// Runs the end-to-end scaffolding pipeline as a strict, fail-fast sequence: validate the required tools,
-/// create and clone the repository, materialize the templates, finalize the repository and launch T3 Code.
-/// The first failing step's <see cref="DomainError"/> is returned unchanged and no later step runs.
+/// Runs the unified, idempotent scaffolding pipeline as a strict, fail-fast sequence: validate the required tools,
+/// prepare the repository (create, clone or sync it), materialize only the missing templates, finalize the repository
+/// idempotently and launch T3 Code. The first failing step's <see cref="DomainError"/> is returned unchanged and no
+/// later step runs. A run that writes no files still finalizes and launches.
 /// </summary>
 public sealed class ScaffoldOrchestrator : IScaffoldOrchestrator
 {
     private readonly IToolValidator _toolValidator;
-    private readonly IRepositoryBootstrapper _repositoryBootstrapper;
-    private readonly ITemplateMaterializer _templateMaterializer;
+    private readonly IRepositoryPreparer _repositoryPreparer;
+    private readonly IIncrementalTemplateMaterializer _templateMaterializer;
+    private readonly IRepositoryFinalizer _repositoryFinalizer;
     private readonly IT3AppLauncher _t3AppLauncher;
 
     /// <summary>Initializes a new instance of the <see cref="ScaffoldOrchestrator"/> class.</summary>
     /// <param name="toolValidator">Checks that the required command-line tools are installed.</param>
-    /// <param name="repositoryBootstrapper">Creates, clones and finalizes the GitHub repository.</param>
-    /// <param name="templateMaterializer">Renders and writes the templates into the repository.</param>
+    /// <param name="repositoryPreparer">Creates, clones or syncs the GitHub repository and reports the provisioning mode.</param>
+    /// <param name="templateMaterializer">Renders and writes only the templates missing from the repository.</param>
+    /// <param name="repositoryFinalizer">Ensures the workflow labels and commits and pushes any staged changes.</param>
     /// <param name="t3AppLauncher">Launches T3 Code for the scaffolded repository.</param>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
     public ScaffoldOrchestrator(
         IToolValidator toolValidator,
-        IRepositoryBootstrapper repositoryBootstrapper,
-        ITemplateMaterializer templateMaterializer,
+        IRepositoryPreparer repositoryPreparer,
+        IIncrementalTemplateMaterializer templateMaterializer,
+        IRepositoryFinalizer repositoryFinalizer,
         IT3AppLauncher t3AppLauncher)
     {
         ArgumentNullException.ThrowIfNull(toolValidator);
-        ArgumentNullException.ThrowIfNull(repositoryBootstrapper);
+        ArgumentNullException.ThrowIfNull(repositoryPreparer);
         ArgumentNullException.ThrowIfNull(templateMaterializer);
+        ArgumentNullException.ThrowIfNull(repositoryFinalizer);
         ArgumentNullException.ThrowIfNull(t3AppLauncher);
 
         _toolValidator = toolValidator;
-        _repositoryBootstrapper = repositoryBootstrapper;
+        _repositoryPreparer = repositoryPreparer;
         _templateMaterializer = templateMaterializer;
+        _repositoryFinalizer = repositoryFinalizer;
         _t3AppLauncher = t3AppLauncher;
     }
 
@@ -62,20 +68,20 @@ public sealed class ScaffoldOrchestrator : IScaffoldOrchestrator
                 $"Missing required tools on PATH: {string.Join(", ", tools.MissingTools)}. Install them and ensure they are available on PATH before retrying."));
         }
 
-        var clone = await _repositoryBootstrapper.CreateAndCloneRepositoryAsync(
+        var prepared = await _repositoryPreparer.PrepareRepositoryAsync(
             request.RepositoryName,
             request.WorkingDirectory,
             cancellationToken).ConfigureAwait(false);
-        if (clone.IsFailure)
+        if (prepared.IsFailure)
         {
-            return Result<ScaffoldResult>.Failure(clone.Error);
+            return Result<ScaffoldResult>.Failure(prepared.Error);
         }
 
-        var repositoryDirectory = clone.Value.RepositoryDirectory;
+        var repositoryDirectory = prepared.Value.RepositoryDirectory;
         var manifest = TemplateManifest.For(request.ProjectType);
-        var context = new TemplateRenderContext(request.RepositoryName, manifest, clone.Value.RepositorySlug);
+        var context = new TemplateRenderContext(request.RepositoryName, manifest, prepared.Value.RepositorySlug);
 
-        var materialized = await _templateMaterializer.MaterializeAsync(
+        var materialized = await _templateMaterializer.MaterializeMissingAsync(
             manifest,
             context,
             repositoryDirectory,
@@ -85,7 +91,7 @@ public sealed class ScaffoldOrchestrator : IScaffoldOrchestrator
             return Result<ScaffoldResult>.Failure(materialized.Error);
         }
 
-        var finalized = await _repositoryBootstrapper.FinalizeRepositoryAsync(
+        var finalized = await _repositoryFinalizer.FinalizeIdempotentlyAsync(
             repositoryDirectory,
             WorkflowLabelCatalog.All,
             cancellationToken).ConfigureAwait(false);
@@ -102,8 +108,11 @@ public sealed class ScaffoldOrchestrator : IScaffoldOrchestrator
 
         return Result<ScaffoldResult>.Success(new ScaffoldResult(
             repositoryDirectory,
-            materialized.Value,
+            materialized.Value.WrittenFiles,
             launch.Value.StartedDesktopApp,
-            launch.Value.ReminderMessage));
+            launch.Value.ReminderMessage,
+            prepared.Value.Mode,
+            materialized.Value.SkippedFiles,
+            finalized.Value.CommittedChanges));
     }
 }

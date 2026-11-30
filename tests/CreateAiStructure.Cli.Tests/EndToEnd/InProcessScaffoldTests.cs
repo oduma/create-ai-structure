@@ -121,6 +121,8 @@ public sealed class InProcessScaffoldTests : IDisposable
         var repo = RepositoryDirectory;
         List<string> expected =
         [
+            Describe(_sandbox.WorkingDirectory, "gh", "api", "user", "--jq", ".login"),
+            Describe(_sandbox.WorkingDirectory, "gh", "api", $"repos/{ScriptedProcessRunner.RemoteOwner}/{RepositoryName}", "--jq", ".full_name"),
             Describe(_sandbox.WorkingDirectory, "gh", "repo", "create", "--public", "--clone", "--", RepositoryName),
             Describe(repo, "git", "branch", "-M", "main"),
             Describe(repo, "git", "remote", "get-url", "origin"),
@@ -129,6 +131,7 @@ public sealed class InProcessScaffoldTests : IDisposable
         expected.AddRange(WorkflowLabelCatalog.All.Select(label => Describe(
             repo, "gh", "label", "create", "--color", label.ColorHex, "--description", label.Description, "--force", "--", label.Name)));
         expected.Add(Describe(repo, "git", "add", "--all"));
+        expected.Add(Describe(repo, "git", "diff", "--cached", "--quiet"));
         expected.Add(Describe(repo, "git", "commit", "-m", "chore: initialize AI workflow structure"));
         expected.Add(Describe(repo, "git", "push", "-u", "origin", "main"));
         expected.Add(Describe(repo, "t3", "app"));

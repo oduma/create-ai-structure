@@ -36,10 +36,11 @@ public sealed class ServiceCollectionExtensionsTests : IDisposable
         { typeof(IDelayProvider), typeof(SystemDelayProvider) },
         { typeof(IProcessRunner), typeof(ProcessRunner) },
         { typeof(IToolValidator), typeof(ToolValidator) },
-        { typeof(IRepositoryBootstrapper), typeof(RepositoryBootstrapper) },
+        { typeof(IRepositoryPreparer), typeof(RepositoryPreparer) },
+        { typeof(IRepositoryFinalizer), typeof(RepositoryFinalizer) },
         { typeof(ITemplateResourceProvider), typeof(EmbeddedTemplateResourceProvider) },
         { typeof(ITemplateRenderer), typeof(TemplateRenderer) },
-        { typeof(ITemplateMaterializer), typeof(TemplateMaterializer) },
+        { typeof(IIncrementalTemplateMaterializer), typeof(TemplateMaterializer) },
         { typeof(IT3DesktopExecutableLocator), typeof(T3DesktopExecutableLocator) },
         { typeof(IDetachedProcessLauncher), typeof(DetachedProcessLauncher) },
         { typeof(IT3AppLauncher), typeof(T3AppLauncher) },
@@ -119,6 +120,50 @@ public sealed class ServiceCollectionExtensionsTests : IDisposable
 
         services.Should().HaveCount(ServiceMappings.Count());
         services.Should().OnlyContain(descriptor => descriptor.Lifetime == ServiceLifetime.Singleton);
+    }
+
+    [Fact]
+    public void Exactly_eighteen_singleton_registrations_are_added()
+    {
+        var services = new ServiceCollection().AddCreateAiStructureServices(_streams);
+
+        services.Should().HaveCount(18);
+        services.Should().OnlyContain(descriptor => descriptor.Lifetime == ServiceLifetime.Singleton);
+    }
+
+    [Theory]
+    [InlineData(typeof(IRepositoryBootstrapper))]
+    [InlineData(typeof(ITemplateMaterializer))]
+    public void Legacy_ports_are_not_registered(Type legacyServiceType)
+    {
+        var services = new ServiceCollection().AddCreateAiStructureServices(_streams);
+
+        services.Should().NotContain(descriptor => descriptor.ServiceType == legacyServiceType);
+        _provider.GetService(legacyServiceType).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(typeof(IRepositoryPreparer), typeof(RepositoryPreparer))]
+    [InlineData(typeof(IRepositoryFinalizer), typeof(RepositoryFinalizer))]
+    [InlineData(typeof(IIncrementalTemplateMaterializer), typeof(TemplateMaterializer))]
+    public void New_pipeline_ports_are_registered_as_singletons_with_their_implementation(Type serviceType, Type implementationType)
+    {
+        var services = new ServiceCollection().AddCreateAiStructureServices(_streams);
+
+        services.Should().ContainSingle(descriptor => descriptor.ServiceType == serviceType)
+            .Which.Should().Match<ServiceDescriptor>(descriptor =>
+                descriptor.Lifetime == ServiceLifetime.Singleton && descriptor.ImplementationType == implementationType);
+    }
+
+    [Fact]
+    public void Strictly_validated_provider_resolves_the_scaffold_orchestrator()
+    {
+        using var provider = new ServiceCollection()
+            .AddCreateAiStructureServices(_streams)
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+        provider.GetRequiredService<IScaffoldOrchestrator>().Should().BeOfType<ScaffoldOrchestrator>();
+        _provider.GetRequiredService<IScaffoldOrchestrator>().Should().BeOfType<ScaffoldOrchestrator>();
     }
 
     [Fact]

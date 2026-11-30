@@ -8,24 +8,41 @@ namespace CreateAiStructure.Cli.Tests.Publishing;
 /// the current directory, and empty sandbox directories used for the install-location and <c>gh</c> config variables.
 /// </summary>
 /// <remarks>
-/// The shims make zero network calls: <c>gh repo create ... -- &lt;name&gt;</c> creates <c>&lt;cwd&gt;/&lt;name&gt;</c>,
-/// <c>git remote ...</c> echoes <see cref="RemoteOriginUrl"/>, and every other invocation exits 0.
+/// The shims make zero network calls: <c>gh api user</c> echoes <see cref="RemoteOwner"/>, <c>gh api repos/...</c>
+/// writes <c>HTTP 404</c> to stderr and exits 1, <c>gh repo create ... -- &lt;name&gt;</c> creates
+/// <c>&lt;cwd&gt;/&lt;name&gt;</c>, <c>git remote ...</c> echoes <see cref="RemoteOriginUrl"/>, <c>git diff ...</c> exits 1
+/// (changes staged), and every other invocation exits 0.
 /// </remarks>
 internal sealed class StubToolSandbox : IDisposable
 {
     /// <summary>The <c>origin</c> URL reported by the <c>git</c> shim.</summary>
     public const string RemoteOriginUrl = "https://github.com/test-owner/standalone-demo.git";
 
+    /// <summary>The GitHub login reported by the <c>gh api user</c> shim.</summary>
+    public const string RemoteOwner = "test-owner";
+
+    // gh api user --jq .login: echoes the owner.
+    // gh api repos/<owner>/<name> --jq .full_name: reports HTTP 404 on stderr and exits 1 (greenfield).
     // gh repo create --public --clone -- <name>: the repository name is the sixth argument.
-    private const string GhShim = """
+    private const string GhShim = $"""
         @echo off
+        if /I "%~1"=="api" if /I "%~2"=="user" goto user
+        if /I "%~1"=="api" goto notfound
         if /I "%~1"=="repo" if /I "%~2"=="create" mkdir "%~6" || exit /b 1
         exit /b 0
+        :user
+        echo {RemoteOwner}
+        exit /b 0
+        :notfound
+        echo HTTP 404 1>&2
+        exit /b 1
         """;
 
+    // git diff --cached --quiet exits 1: changes are staged, so the commit and push follow.
     private const string GitShim = $"""
         @echo off
         if /I "%~1"=="remote" echo {RemoteOriginUrl}
+        if /I "%~1"=="diff" exit /b 1
         exit /b 0
         """;
 

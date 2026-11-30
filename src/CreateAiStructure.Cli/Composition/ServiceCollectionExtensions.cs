@@ -33,10 +33,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IDelayProvider, SystemDelayProvider>();
         services.AddSingleton<IProcessRunner, ProcessRunner>();
         services.AddSingleton<IToolValidator, ToolValidator>();
-        services.AddSingleton<IRepositoryBootstrapper, RepositoryBootstrapper>();
+        services.AddSingleton<IRepositoryPreparer, RepositoryPreparer>();
+        services.AddSingleton<IRepositoryFinalizer, RepositoryFinalizer>();
         services.AddSingleton<ITemplateResourceProvider>(_ => new EmbeddedTemplateResourceProvider());
         services.AddSingleton<ITemplateRenderer, TemplateRenderer>();
-        services.AddSingleton<ITemplateMaterializer, TemplateMaterializer>();
+        services.AddSingleton<IIncrementalTemplateMaterializer, TemplateMaterializer>();
         services.AddSingleton<IT3DesktopExecutableLocator, T3DesktopExecutableLocator>();
         services.AddSingleton<IDetachedProcessLauncher>(_ => new DetachedProcessLauncher());
         services.AddSingleton<IT3AppLauncher, T3AppLauncher>();

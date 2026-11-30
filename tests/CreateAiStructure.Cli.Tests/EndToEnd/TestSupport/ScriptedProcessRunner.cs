@@ -6,6 +6,9 @@ namespace CreateAiStructure.Cli.Tests.EndToEnd.TestSupport;
 /// A scripted <see cref="IProcessRunner"/> that never starts a real process. It records every call in order and
 /// simulates the external tools the scaffolding pipeline expects:
 /// <list type="bullet">
+/// <item><c>gh api user --jq .login</c> prints <see cref="RemoteOwner"/>;</item>
+/// <item><c>gh api repos/&lt;owner&gt;/&lt;repo&gt; --jq .full_name</c> exits 1 with <c>HTTP 404</c> on stderr (greenfield);</item>
+/// <item><c>git diff --cached --quiet</c> exits 1, i.e. changes are staged so the commit and push follow;</item>
 /// <item><c>gh repo create … --clone -- &lt;repo&gt;</c> creates <c>&lt;cwd&gt;/&lt;repo&gt;</c> and succeeds;</item>
 /// <item><c>git remote get-url origin</c> prints <c>https://github.com/test-owner/&lt;repo&gt;.git</c>;</item>
 /// <item>the remaining expected <c>git</c>, <c>gh label create</c>, <c>depviz init</c> and <c>t3 app</c> calls succeed
@@ -52,6 +55,16 @@ internal sealed class ScriptedProcessRunner : IProcessRunner
 
         switch (request.FileName)
         {
+            case "gh" when StartsWith(args, "api", "user", "--jq", ".login"):
+                return Success($"{RemoteOwner}\n");
+
+            case "gh" when args.Count == 4 && args[0] == "api" && args[1].StartsWith("repos/", StringComparison.Ordinal)
+                && args[2] == "--jq" && args[3] == ".full_name":
+                return new ProcessExecutionResult(1, string.Empty, "gh: Not Found (HTTP 404)\n");
+
+            case "git" when StartsWith(args, "diff", "--cached", "--quiet"):
+                return new ProcessExecutionResult(1, string.Empty, string.Empty);
+
             case "gh" when StartsWith(args, "repo", "create") && args.Contains("--clone"):
                 Directory.CreateDirectory(Path.Combine(request.WorkingDirectory!, args[^1]));
                 return Success();
