@@ -148,7 +148,7 @@ public class TemplateMaterializerIncrementalTests
     public async Task MaterializeMissingAsync_throws_OperationCanceledException_when_cancelled_in_Phase_B_before_the_second_write()
     {
         using var cts = new CancellationTokenSource();
-        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 cts.Cancel();
@@ -166,7 +166,7 @@ public class TemplateMaterializerIncrementalTests
     [Fact]
     public async Task MaterializeMissingAsync_propagates_a_cancelled_write_task_instead_of_mapping_it_to_WriteFailed()
     {
-        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns(Task.FromCanceled(new CancellationToken(canceled: true)));
 
         var act = () => CreateSut().MaterializeMissingAsync(
@@ -186,7 +186,8 @@ public class TemplateMaterializerIncrementalTests
         result.IsSuccess.Should().BeTrue();
         await _provider.Received(manifest.Files.Count).ReadTemplateAsync(Arg.Any<string>(), cts.Token);
         await _fileSystem.Received(manifest.Files.Count)
-            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), cts.Token);
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), false, cts.Token);
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     // ---------------------------------------------------------------- target directory validation
@@ -368,9 +369,9 @@ public class TemplateMaterializerIncrementalTests
             _ = _provider.ReadTemplateAsync(DocsTemplatePath, Arg.Any<CancellationToken>());
             _ = _provider.ReadTemplateAsync(AgentsTemplatePath, Arg.Any<CancellationToken>());
             _fileSystem.CreateDirectory(ParentOf(DocsTemplatePath));
-            _ = _fileSystem.WriteAllTextUtf8NoBomAsync(DestinationOf(DocsTemplatePath), Arg.Any<string>(), Arg.Any<CancellationToken>());
+            _ = _fileSystem.WriteAllTextUtf8NoBomAsync(DestinationOf(DocsTemplatePath), Arg.Any<string>(), false, Arg.Any<CancellationToken>());
             _fileSystem.CreateDirectory(ParentOf(AgentsTemplatePath));
-            _ = _fileSystem.WriteAllTextUtf8NoBomAsync(DestinationOf(AgentsTemplatePath), Arg.Any<string>(), Arg.Any<CancellationToken>());
+            _ = _fileSystem.WriteAllTextUtf8NoBomAsync(DestinationOf(AgentsTemplatePath), Arg.Any<string>(), false, Arg.Any<CancellationToken>());
         });
 
         _renderer.Received(1).Render($"raw:{DocsTemplatePath}", context);
@@ -385,10 +386,13 @@ public class TemplateMaterializerIncrementalTests
             await _provider.DidNotReceive().ReadTemplateAsync(skipped, Arg.Any<CancellationToken>());
             _renderer.DidNotReceive().Render($"raw:{skipped}", Arg.Any<TemplateRenderContext>());
             await _fileSystem.DidNotReceive()
-                .WriteAllTextUtf8NoBomAsync(DestinationOf(skipped), Arg.Any<string>(), Arg.Any<CancellationToken>());
+                .WriteAllTextUtf8NoBomAsync(DestinationOf(skipped), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
         }
 
         _fileSystem.DidNotReceive().CreateDirectory(ParentOf(AgentTemplatePath));
+        await _fileSystem.DidNotReceive()
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), true, Arg.Any<CancellationToken>());
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     [Fact]
@@ -409,6 +413,15 @@ public class TemplateMaterializerIncrementalTests
         result.Value.WrittenFiles.Should().Equal(missing.Select(DestinationOf));
         Writes().Select(write => write.Path).Should().Equal(missing.Select(DestinationOf));
         await _provider.ReceivedWithAnyArgs(missing.Count).ReadTemplateAsync(default!, default);
+        foreach (var file in missing)
+        {
+            await _fileSystem.Received(1)
+                .WriteAllTextUtf8NoBomAsync(DestinationOf(file), Arg.Any<string>(), false, Arg.Any<CancellationToken>());
+        }
+
+        await _fileSystem.DidNotReceive()
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), true, Arg.Any<CancellationToken>());
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     // ---------------------------------------------------------------- Phase B: write failures
@@ -431,7 +444,7 @@ public class TemplateMaterializerIncrementalTests
     public async Task MaterializeMissingAsync_fails_with_WriteFailed_when_a_write_throws_synchronously_and_writes_no_later_file(string kind)
     {
         var failingDestination = DestinationOf("b/two.md");
-        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns<Task>(_ => throw CreateException(kind, "sync write refused"));
 
         var result = await MaterializeThreeMissingFilesAsync();
@@ -445,7 +458,7 @@ public class TemplateMaterializerIncrementalTests
     public async Task MaterializeMissingAsync_fails_with_WriteFailed_when_a_write_returns_a_faulted_task_and_writes_no_later_file(string kind)
     {
         var failingDestination = DestinationOf("b/two.md");
-        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns(Task.FromException(CreateException(kind, "async write refused")));
 
         var result = await MaterializeThreeMissingFilesAsync();
@@ -732,8 +745,13 @@ public class TemplateMaterializerIncrementalTests
     private void AssertNoWritesOrDirectories()
     {
         _fileSystem.DidNotReceiveWithAnyArgs().CreateDirectory(default!);
-        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default);
+        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default(bool), default);
+        AssertLegacyWriteOverloadNeverReceived();
     }
+
+    /// <summary>The 3-argument overload overwrites by default and follows no CreateNew contract, so it must never be used.</summary>
+    private void AssertLegacyWriteOverloadNeverReceived() =>
+        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default(CancellationToken));
 
     private void AssertNoPortCalls()
     {

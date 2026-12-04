@@ -322,7 +322,7 @@ public class TemplateMaterializerTests
     public async Task MaterializeAsync_fails_with_WriteFailed_naming_the_destination_when_a_write_throws_IOException()
     {
         var failingDestination = DestinationOf(TemplateManifest.For(ProjectType.Api).Files[3]);
-        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns<Task>(_ => throw new IOException("sharing violation"));
 
         var result = await MaterializeApiAsync();
@@ -335,7 +335,7 @@ public class TemplateMaterializerTests
     public async Task MaterializeAsync_fails_with_WriteFailed_naming_the_destination_when_a_write_throws_UnauthorizedAccessException()
     {
         var failingDestination = DestinationOf(TemplateManifest.For(ProjectType.Api).Files[3]);
-        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns<Task>(_ => throw new UnauthorizedAccessException("read-only file"));
 
         var result = await MaterializeApiAsync();
@@ -347,7 +347,7 @@ public class TemplateMaterializerTests
     public async Task MaterializeAsync_fails_with_WriteFailed_when_a_write_returns_a_task_faulted_with_IOException()
     {
         var failingDestination = DestinationOf(TemplateManifest.For(ProjectType.Api).Files[0]);
-        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns(Task.FromException(new IOException("async disk failure")));
 
         var result = await MaterializeApiAsync();
@@ -359,7 +359,7 @@ public class TemplateMaterializerTests
     public async Task MaterializeAsync_fails_with_WriteFailed_when_a_write_returns_a_task_faulted_with_UnauthorizedAccessException()
     {
         var failingDestination = DestinationOf(TemplateManifest.For(ProjectType.Api).Files[0]);
-        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns(Task.FromException(new UnauthorizedAccessException("async access denied")));
 
         var result = await MaterializeApiAsync();
@@ -418,7 +418,7 @@ public class TemplateMaterializerTests
     public async Task MaterializeAsync_throws_OperationCanceledException_when_cancelled_during_the_write_phase_before_the_next_file()
     {
         using var cts = new CancellationTokenSource();
-        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 cts.Cancel();
@@ -436,7 +436,7 @@ public class TemplateMaterializerTests
     [Fact]
     public async Task MaterializeAsync_propagates_a_cancelled_write_instead_of_mapping_it_to_WriteFailed()
     {
-        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), false, Arg.Any<CancellationToken>())
             .Returns(Task.FromCanceled(new CancellationToken(canceled: true)));
 
         var act = () => MaterializeApiAsync();
@@ -455,7 +455,8 @@ public class TemplateMaterializerTests
         result.IsSuccess.Should().BeTrue();
         await _provider.Received(manifest.Files.Count).ReadTemplateAsync(Arg.Any<string>(), cts.Token);
         await _fileSystem.Received(manifest.Files.Count)
-            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), cts.Token);
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), false, cts.Token);
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     // ---------------------------------------------------------------- success with real templates
@@ -602,7 +603,7 @@ public class TemplateMaterializerTests
             _fileSystem.Received(1).FileExists(destination);
             _fileSystem.Received().CreateDirectory(parent);
             await _fileSystem.Received(1)
-                .WriteAllTextUtf8NoBomAsync(destination, Arg.Any<string>(), Arg.Any<CancellationToken>());
+                .WriteAllTextUtf8NoBomAsync(destination, Arg.Any<string>(), false, Arg.Any<CancellationToken>());
 
             var writeIndex = calls.FindIndex(call => IsCall(call, nameof(IFileSystem.WriteAllTextUtf8NoBomAsync), destination));
             var directoryIndex = calls.FindIndex(call => IsCall(call, nameof(IFileSystem.CreateDirectory), parent));
@@ -611,6 +612,9 @@ public class TemplateMaterializerTests
 
         _fileSystem.Received().CreateDirectory(Path.GetFullPath(_root));
         _fileSystem.DidNotReceiveWithAnyArgs().GetFiles(default!, default!);
+        await _fileSystem.DidNotReceive()
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), true, Arg.Any<CancellationToken>());
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     // ---------------------------------------------------------------- helpers
@@ -645,8 +649,13 @@ public class TemplateMaterializerTests
     private void AssertNoWritesOrDirectories()
     {
         _fileSystem.DidNotReceiveWithAnyArgs().CreateDirectory(default!);
-        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default);
+        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default(bool), default);
+        AssertLegacyWriteOverloadNeverReceived();
     }
+
+    /// <summary>The 3-argument overload overwrites by default and follows no CreateNew contract, so it must never be used.</summary>
+    private void AssertLegacyWriteOverloadNeverReceived() =>
+        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default(CancellationToken));
 
     private void AssertNoFileSystemCalls() => _fileSystem.ReceivedCalls().Should().BeEmpty();
 
