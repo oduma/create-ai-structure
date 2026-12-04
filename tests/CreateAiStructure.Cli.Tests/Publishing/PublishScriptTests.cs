@@ -15,6 +15,10 @@ namespace CreateAiStructure.Cli.Tests.Publishing;
 /// </remarks>
 public sealed class PublishScriptTests
 {
+    private const string WindowsExecutableName = "create-ai-structure.exe";
+
+    private const string UnixExecutableName = "create-ai-structure";
+
     private static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(2);
 
     private static readonly string ScriptPath = Path.Combine(ProjectFile.RepositoryRoot, "scripts", "publish.ps1");
@@ -114,6 +118,207 @@ public sealed class PublishScriptTests
         sandbox.ReadInvocations().Should().BeEmpty();
     }
 
+    [WindowsOnlyFact]
+    public async Task Successful_run_invokes_release_build_then_self_contained_publish_exactly()
+    {
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+        var outputDir = Path.Combine(output.FullPath, "exact");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", outputDir]);
+
+        result.ExitCode.Should().Be(0, "{0}", result.Describe());
+        var invocations = sandbox.ReadInvocations();
+        invocations.Should().HaveCount(2, "exactly one build and one publish are expected");
+        invocations[0].Should().Equal(ExpectedBuildInvocation());
+        invocations[1].Should().Equal(ExpectedPublishInvocation("win-x64", outputDir));
+        invocations.SelectMany(arguments => arguments).Should().NotContain("--no-build");
+    }
+
+    [WindowsOnlyFact]
+    public async Task Default_output_directory_is_the_repository_publish_folder()
+    {
+        var defaultOutputDir = Path.Combine(ProjectFile.RepositoryRoot, "publish");
+        var before = SnapshotDirectory(defaultOutputDir);
+        using var sandbox = new ShimSandbox { PublishExitCode = 91 };
+
+        var result = await sandbox.RunScriptAsync([]);
+
+        result.ExitCode.Should().Be(91, "{0}", result.Describe());
+        var invocations = sandbox.ReadInvocations();
+        invocations.Should().HaveCount(2);
+        invocations[1].Should().Equal(ExpectedPublishInvocation("win-x64", defaultOutputDir));
+        SnapshotDirectory(defaultOutputDir).Should().Equal(before, "the test must not touch <repo-root>\\publish");
+    }
+
+    [WindowsOnlyFact]
+    public async Task Relative_output_directory_resolves_against_the_current_directory()
+    {
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", @"out\my publish dir"]);
+
+        result.ExitCode.Should().Be(0, "{0}", result.Describe());
+        var expected = Path.Combine(sandbox.WorkingDirectory, "out", "my publish dir");
+        sandbox.ReadInvocations()[1].Should().Equal(ExpectedPublishInvocation("win-x64", expected));
+    }
+
+    [WindowsOnlyFact]
+    public async Task Absolute_output_directory_with_spaces_resolves_exactly()
+    {
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+        var outputDir = Path.Combine(output.FullPath, "absolute publish dir", "with spaces");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", outputDir]);
+
+        result.ExitCode.Should().Be(0, "{0}", result.Describe());
+        sandbox.ReadInvocations()[1].Should().Equal(ExpectedPublishInvocation("win-x64", outputDir));
+        File.Exists(Path.Combine(outputDir, WindowsExecutableName)).Should().BeTrue();
+    }
+
+    [WindowsOnlyFact]
+    public async Task Build_failure_propagates_its_exit_code_and_skips_publish()
+    {
+        using var sandbox = new ShimSandbox { BuildExitCode = 42, ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", output.FullPath]);
+
+        result.ExitCode.Should().Be(42, "{0}", result.Describe());
+        result.StandardError.Should().NotBeNullOrWhiteSpace("{0}", result.Describe());
+        result.StandardError.Should().ContainEquivalentOf("build", "{0}", result.Describe());
+        var invocations = sandbox.ReadInvocations();
+        invocations.Should().ContainSingle().Which.Should().Equal(ExpectedBuildInvocation());
+        invocations.Should().NotContain(arguments => arguments.Count > 0 && arguments[0] == "publish");
+    }
+
+    [WindowsOnlyFact]
+    public async Task Publish_failure_propagates_its_exit_code()
+    {
+        using var sandbox = new ShimSandbox { PublishExitCode = 7 };
+        using var output = new TemporaryDirectory("publish-script-out");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", output.FullPath]);
+
+        result.ExitCode.Should().Be(7, "{0}", result.Describe());
+        result.StandardError.Should().NotBeNullOrWhiteSpace("{0}", result.Describe());
+        result.StandardError.Should().ContainEquivalentOf("publish", "{0}", result.Describe());
+        sandbox.ReadInvocations().Should().HaveCount(2);
+    }
+
+    [WindowsOnlyFact]
+    public async Task Existing_output_directory_contents_are_preserved()
+    {
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+        var keepPath = Path.Combine(output.FullPath, "keep.txt");
+        byte[] keepBytes = [0x6B, 0x65, 0x65, 0x70, 0x0D, 0x0A, 0x00, 0xFF];
+        File.WriteAllBytes(keepPath, keepBytes);
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", output.FullPath]);
+
+        result.ExitCode.Should().Be(0, "{0}", result.Describe());
+        File.ReadAllBytes(keepPath).Should().Equal(keepBytes);
+    }
+
+    [WindowsOnlyFact]
+    public async Task Missing_executable_after_publish_fails_naming_the_expected_path()
+    {
+        using var sandbox = new ShimSandbox();
+        using var output = new TemporaryDirectory("publish-script-out");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", output.FullPath]);
+
+        result.ExitCode.Should().Be(1, "{0}", result.Describe());
+        result.StandardError.Should().Contain(Path.Combine(output.FullPath, WindowsExecutableName), "{0}", result.Describe());
+    }
+
+    [WindowsOnlyFact]
+    public async Task Successful_windows_publish_reports_runtime_and_executable_path()
+    {
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", output.FullPath]);
+
+        AssertSucceeded(result, "win-x64", Path.Combine(output.FullPath, WindowsExecutableName));
+    }
+
+    [WindowsOnlyFact]
+    public async Task Successful_linux_publish_reports_extensionless_executable_path()
+    {
+        using var sandbox = new ShimSandbox { ExecutableToCreate = UnixExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+
+        var result = await sandbox.RunScriptAsync(["-Runtime", "linux-x64", "-OutputDir", output.FullPath]);
+
+        AssertSucceeded(result, "linux-x64", Path.Combine(output.FullPath, UnixExecutableName));
+        sandbox.ReadInvocations()[1].Should().Equal(ExpectedPublishInvocation("linux-x64", output.FullPath));
+    }
+
+    [WindowsOnlyFact]
+    public async Task Linux_publish_producing_only_a_windows_executable_fails()
+    {
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+
+        var result = await sandbox.RunScriptAsync(["-Runtime", "linux-x64", "-OutputDir", output.FullPath]);
+
+        result.ExitCode.Should().Be(1, "{0}", result.Describe());
+        result.StandardError.Should().Contain(Path.Combine(output.FullPath, UnixExecutableName), "{0}", result.Describe());
+    }
+
+    [WindowsOnlyFact]
+    public async Task Successful_publish_under_powershell_core_when_available()
+    {
+        var pwsh = FindOnPath("pwsh.exe");
+        if (pwsh is null)
+        {
+            // PowerShell 7+ is optional; the Windows PowerShell 5.1 runs cover the behaviour.
+            return;
+        }
+
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+        var outputDir = Path.Combine(output.FullPath, "pwsh publish");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", outputDir], powerShellExecutable: pwsh);
+
+        AssertSucceeded(result, "win-x64", Path.Combine(outputDir, WindowsExecutableName));
+        var invocations = sandbox.ReadInvocations();
+        invocations.Should().HaveCount(2);
+        invocations[0].Should().Equal(ExpectedBuildInvocation());
+        invocations[1].Should().Equal(ExpectedPublishInvocation("win-x64", outputDir));
+    }
+
+    private static string[] ExpectedBuildInvocation() =>
+        ["build", Path.Combine(ProjectFile.RepositoryRoot, "CreateAiStructure.slnx"), "-c", "Release"];
+
+    private static string[] ExpectedPublishInvocation(string runtime, string outputDir) =>
+    [
+        "publish",
+        Path.Combine(ProjectFile.RepositoryRoot, "src", "CreateAiStructure.Cli", "CreateAiStructure.Cli.csproj"),
+        "-c", "Release", "-r", runtime, "--self-contained", "true", "-o", outputDir,
+    ];
+
+    private static void AssertSucceeded(ExternalProcessResult result, string runtime, string executablePath)
+    {
+        result.ExitCode.Should().Be(0, "{0}", result.Describe());
+        result.StandardOutput.Should().Contain(runtime, "{0}", result.Describe());
+        result.StandardOutput.Should().Contain(executablePath, "{0}", result.Describe());
+        File.Exists(executablePath).Should().BeTrue();
+    }
+
+    /// <summary>Captures whether a directory exists and the relative path, size and timestamp of every entry.</summary>
+    private static string[] SnapshotDirectory(string path) =>
+        Directory.Exists(path)
+            ? ["exists", .. Directory.EnumerateFileSystemEntries(path, "*", SearchOption.AllDirectories)
+                .Select(entry => new FileInfo(entry))
+                .Select(info => $"{Path.GetRelativePath(path, info.FullName)}|{(info.Exists ? info.Length : -1)}|{info.LastWriteTimeUtc:O}")
+                .Order(StringComparer.Ordinal)]
+            : ["absent"];
+
     private static string ReadScript() => File.ReadAllText(ScriptPath, Encoding.ASCII);
 
     /// <summary>Asserts a non-zero exit with a diagnostic naming the offending parameter and no <c>dotnet</c> call.</summary>
@@ -165,15 +370,20 @@ public sealed class PublishScriptTests
     /// used as the current directory, and the invocation log written by the shim.
     /// </summary>
     /// <remarks>
-    /// The shim never evaluates its arguments: it appends them as one line to the file named by
-    /// <see cref="LogVariable"/>, then exits with the code in <see cref="BuildExitVariable"/> for <c>dotnet build</c> or
-    /// <see cref="PublishExitVariable"/> for <c>dotnet publish</c>. When <see cref="CreateExecutableVariable"/> names a
-    /// path, a successful <c>dotnet publish</c> creates an empty file there (standing in for the published executable).
-    /// Every scenario variable is always set (or, for <see cref="CreateExecutableVariable"/>, removed) explicitly so
-    /// nothing leaks in from the developer's environment.
+    /// The shim never evaluates its arguments: for each invocation it appends an <see cref="InvocationMarker"/> line
+    /// followed by every argument (unquoted) on its own line to the file named by <see cref="LogVariable"/>, so
+    /// arguments containing spaces stay unambiguous. It then exits with the code in <see cref="BuildExitVariable"/>
+    /// for <c>dotnet build</c> or <see cref="PublishExitVariable"/> for <c>dotnet publish</c>. When
+    /// <see cref="CreateExecutableVariable"/> names a file, a successful <c>dotnet publish</c> creates the directory
+    /// passed after <c>-o</c> (if needed) and an empty file of that name inside it (standing in for the published
+    /// executable). Every scenario variable is always set (or, for <see cref="CreateExecutableVariable"/>, removed)
+    /// explicitly so nothing leaks in from the developer's environment.
     /// </remarks>
     private sealed class ShimSandbox : IDisposable
     {
+        /// <summary>The line the shim writes before the arguments of each invocation.</summary>
+        public const string InvocationMarker = "@@invocation";
+
         /// <summary>The variable naming the file the shim appends each invocation's arguments to.</summary>
         public const string LogVariable = "PUBLISH_SCRIPT_SHIM_LOG";
 
@@ -183,18 +393,35 @@ public sealed class PublishScriptTests
         /// <summary>The variable holding the exit code of <c>dotnet publish</c>.</summary>
         public const string PublishExitVariable = "PUBLISH_SCRIPT_SHIM_PUBLISH_EXIT";
 
-        /// <summary>The variable naming the file a successful <c>dotnet publish</c> creates; undefined creates nothing.</summary>
+        /// <summary>
+        /// The variable naming the file (inside the <c>-o</c> directory) a successful <c>dotnet publish</c> creates;
+        /// undefined creates nothing.
+        /// </summary>
         public const string CreateExecutableVariable = "PUBLISH_SCRIPT_SHIM_CREATE_EXE";
 
         private const string DotnetShim = $"""
             @echo off
-            >>"%{LogVariable}%" echo(%*
-            if /I "%~1"=="build" exit /b %{BuildExitVariable}%
-            if /I "%~1"=="publish" goto publish
+            setlocal
+            >>"%{LogVariable}%" echo({InvocationMarker}
+            set "SHIM_COMMAND=%~1"
+            set "SHIM_PREVIOUS="
+            set "SHIM_OUTPUT="
+            :next
+            if "%~1"=="" goto dispatch
+            >>"%{LogVariable}%" echo(%~1
+            if "%SHIM_PREVIOUS%"=="-o" set "SHIM_OUTPUT=%~1"
+            set "SHIM_PREVIOUS=%~1"
+            shift
+            goto next
+            :dispatch
+            if /I "%SHIM_COMMAND%"=="build" exit /b %{BuildExitVariable}%
+            if /I "%SHIM_COMMAND%"=="publish" goto publish
             exit /b 0
             :publish
             if not "%{PublishExitVariable}%"=="0" exit /b %{PublishExitVariable}%
-            if defined {CreateExecutableVariable} type nul > "%{CreateExecutableVariable}%"
+            if not defined {CreateExecutableVariable} exit /b 0
+            if not exist "%SHIM_OUTPUT%\" mkdir "%SHIM_OUTPUT%"
+            type nul > "%SHIM_OUTPUT%\%{CreateExecutableVariable}%"
             exit /b 0
             """;
 
@@ -232,7 +459,8 @@ public sealed class PublishScriptTests
         public int PublishExitCode { get; set; }
 
         /// <summary>
-        /// Gets or sets the file a successful <c>dotnet publish</c> creates, or <see langword="null"/> to create nothing.
+        /// Gets or sets the file name a successful <c>dotnet publish</c> creates inside its <c>-o</c> directory, or
+        /// <see langword="null"/> to create nothing.
         /// </summary>
         public string? ExecutableToCreate { get; set; }
 
@@ -245,12 +473,21 @@ public sealed class PublishScriptTests
         /// <param name="includeDotnetShim">
         /// <see langword="false"/> to leave the shim directory off <c>PATH</c>, so no <c>dotnet</c> resolves at all.
         /// </param>
+        /// <param name="powerShellExecutable">
+        /// The PowerShell host to run the script with; defaults to Windows PowerShell 5.1. Its directory is put on
+        /// <c>PATH</c>.
+        /// </param>
         /// <returns>The exit code and the captured output.</returns>
-        public Task<ExternalProcessResult> RunScriptAsync(IEnumerable<string> arguments, bool includeDotnetShim = true)
+        public Task<ExternalProcessResult> RunScriptAsync(
+            IEnumerable<string> arguments,
+            bool includeDotnetShim = true,
+            string? powerShellExecutable = null)
         {
+            var host = powerShellExecutable ?? WindowsPowerShellExecutable;
+            var hostDirectory = Path.GetDirectoryName(host)!;
             string[] pathEntries = includeDotnetShim
-                ? [ShimDirectory, SystemDirectory, WindowsPowerShellDirectory]
-                : [SystemDirectory, WindowsPowerShellDirectory];
+                ? [ShimDirectory, SystemDirectory, hostDirectory]
+                : [SystemDirectory, hostDirectory];
 
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
             {
@@ -263,19 +500,37 @@ public sealed class PublishScriptTests
             };
 
             return ExternalProcess.RunAsync(
-                WindowsPowerShellExecutable,
+                host,
                 ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ScriptPath, .. arguments],
                 WorkingDirectory,
                 RunTimeout,
                 environment);
         }
 
-        /// <summary>Reads the argument lines logged by the shim, one per <c>dotnet</c> invocation.</summary>
-        /// <returns>The logged lines, or an empty list when <c>dotnet</c> was never invoked.</returns>
-        public IReadOnlyList<string> ReadInvocations() =>
-            File.Exists(LogPath)
-                ? File.ReadAllLines(LogPath).Where(line => line.Length > 0).ToArray()
-                : [];
+        /// <summary>Reads the arguments logged by the shim, one list per <c>dotnet</c> invocation, in call order.</summary>
+        /// <returns>The logged invocations, or an empty list when <c>dotnet</c> was never invoked.</returns>
+        public IReadOnlyList<IReadOnlyList<string>> ReadInvocations()
+        {
+            if (!File.Exists(LogPath))
+            {
+                return [];
+            }
+
+            var invocations = new List<List<string>>();
+            foreach (var line in File.ReadAllLines(LogPath))
+            {
+                if (line == InvocationMarker)
+                {
+                    invocations.Add([]);
+                }
+                else
+                {
+                    invocations[^1].Add(line);
+                }
+            }
+
+            return invocations;
+        }
 
         public void Dispose() => _root.Dispose();
     }
