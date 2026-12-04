@@ -95,6 +95,22 @@ public sealed class PublishScriptTests
         AssertRejectedBeforeDotnetRunsAsync("-Runtime", ["-Runtime", "win x64"]);
 
     [WindowsOnlyFact]
+    public Task Runtime_containing_a_double_quote_is_rejected_before_dotnet_runs() =>
+        AssertRejectedBeforeDotnetRunsAsync("-Runtime", ["-Runtime", "win\"x64"]);
+
+    [WindowsOnlyFact]
+    public Task Runtime_starting_with_a_dash_is_rejected_before_dotnet_runs() =>
+        AssertRejectedBeforeDotnetRunsAsync("-Runtime", ["-Runtime", "--foo"]);
+
+    [WindowsOnlyFact]
+    public Task Runtime_containing_a_parent_directory_segment_is_rejected_before_dotnet_runs() =>
+        AssertRejectedBeforeDotnetRunsAsync("-Runtime", ["-Runtime", @"..\x"]);
+
+    [WindowsOnlyFact]
+    public Task Output_directory_containing_a_double_quote_is_rejected_before_dotnet_runs() =>
+        AssertRejectedBeforeDotnetRunsAsync("-OutputDir", ["-OutputDir", "a\"b"]);
+
+    [WindowsOnlyFact]
     public Task Empty_output_directory_is_rejected_before_dotnet_runs() =>
         AssertRejectedBeforeDotnetRunsAsync("-OutputDir", ["-OutputDir", ""]);
 
@@ -175,6 +191,48 @@ public sealed class PublishScriptTests
         result.ExitCode.Should().Be(0, "{0}", result.Describe());
         sandbox.ReadInvocations()[1].Should().Equal(ExpectedPublishInvocation("win-x64", outputDir));
         File.Exists(Path.Combine(outputDir, WindowsExecutableName)).Should().BeTrue();
+    }
+
+    [WindowsOnlyFact]
+    public async Task Output_directory_with_spaces_and_a_trailing_separator_is_passed_without_the_separator()
+    {
+        // Windows PowerShell 5.1 does not double a trailing backslash before the closing quote it adds around an
+        // argument containing spaces, so an untrimmed value would reach dotnet as '...with space"'.
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+        var outputDir = Path.Combine(output.FullPath, "with space");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", outputDir + Path.DirectorySeparatorChar]);
+
+        AssertSucceeded(result, "win-x64", Path.Combine(outputDir, WindowsExecutableName));
+        sandbox.ReadInvocations()[1].Should().Equal(ExpectedPublishInvocation("win-x64", outputDir));
+    }
+
+    [WindowsOnlyFact]
+    public async Task Root_output_directory_keeps_its_trailing_separator()
+    {
+        // The publish fails in the shim, so nothing is ever written to the drive root.
+        var root = Path.GetPathRoot(Path.GetTempPath())!;
+        using var sandbox = new ShimSandbox { PublishExitCode = 93 };
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", root]);
+
+        result.ExitCode.Should().Be(93, "{0}", result.Describe());
+        sandbox.ReadInvocations()[1].Should().Equal(ExpectedPublishInvocation("win-x64", root));
+    }
+
+    [WindowsOnlyFact]
+    public async Task Output_directory_with_cmd_metacharacters_reaches_dotnet_verbatim()
+    {
+        using var sandbox = new ShimSandbox { ExecutableToCreate = WindowsExecutableName };
+        using var output = new TemporaryDirectory("publish-script-out");
+        // '<', '>' and '|' cannot occur in a Windows path; '&', '^' and parentheses can and are cmd metacharacters.
+        var outputDir = Path.Combine(output.FullPath, "amp & caret ^ paren (x) dir");
+
+        var result = await sandbox.RunScriptAsync(["-OutputDir", outputDir]);
+
+        AssertSucceeded(result, "win-x64", Path.Combine(outputDir, WindowsExecutableName));
+        sandbox.ReadInvocations()[1].Should().Equal(ExpectedPublishInvocation("win-x64", outputDir));
     }
 
     [WindowsOnlyFact]
@@ -399,29 +457,37 @@ public sealed class PublishScriptTests
         /// </summary>
         public const string CreateExecutableVariable = "PUBLISH_SCRIPT_SHIM_CREATE_EXE";
 
+        /// <remarks>
+        /// Each argument is captured once into <c>SHIM_ARG</c> inside a quoted <c>set</c> and only ever read back
+        /// through delayed expansion (<c>!SHIM_ARG!</c>), which happens after cmd has parsed the line, so
+        /// <c>&amp; | &lt; &gt; ^ ( )</c> in an argument (such as a temp path) are never re-parsed as cmd syntax.
+        /// Known limitation: with delayed expansion enabled, a literal <c>!</c> in an argument is consumed when the
+        /// argument is captured, so arguments containing <c>!</c> are logged without it.
+        /// </remarks>
         private const string DotnetShim = $"""
             @echo off
-            setlocal
-            >>"%{LogVariable}%" echo({InvocationMarker}
+            setlocal EnableDelayedExpansion
+            >>"!{LogVariable}!" echo({InvocationMarker}
             set "SHIM_COMMAND=%~1"
             set "SHIM_PREVIOUS="
             set "SHIM_OUTPUT="
             :next
             if "%~1"=="" goto dispatch
-            >>"%{LogVariable}%" echo(%~1
-            if "%SHIM_PREVIOUS%"=="-o" set "SHIM_OUTPUT=%~1"
-            set "SHIM_PREVIOUS=%~1"
+            set "SHIM_ARG=%~1"
+            >>"!{LogVariable}!" echo(!SHIM_ARG!
+            if "!SHIM_PREVIOUS!"=="-o" set "SHIM_OUTPUT=!SHIM_ARG!"
+            set "SHIM_PREVIOUS=!SHIM_ARG!"
             shift
             goto next
             :dispatch
-            if /I "%SHIM_COMMAND%"=="build" exit /b %{BuildExitVariable}%
-            if /I "%SHIM_COMMAND%"=="publish" goto publish
+            if /I "!SHIM_COMMAND!"=="build" exit /b !{BuildExitVariable}!
+            if /I "!SHIM_COMMAND!"=="publish" goto publish
             exit /b 0
             :publish
-            if not "%{PublishExitVariable}%"=="0" exit /b %{PublishExitVariable}%
+            if not "!{PublishExitVariable}!"=="0" exit /b !{PublishExitVariable}!
             if not defined {CreateExecutableVariable} exit /b 0
-            if not exist "%SHIM_OUTPUT%\" mkdir "%SHIM_OUTPUT%"
-            type nul > "%SHIM_OUTPUT%\%{CreateExecutableVariable}%"
+            if not exist "!SHIM_OUTPUT!\" mkdir "!SHIM_OUTPUT!"
+            type nul > "!SHIM_OUTPUT!\!{CreateExecutableVariable}!"
             exit /b 0
             """;
 

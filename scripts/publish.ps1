@@ -12,14 +12,23 @@ $ErrorActionPreference = "Stop"
 $repoRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 
 # Validate parameters before any dotnet invocation.
-if ([string]::IsNullOrWhiteSpace($Runtime) -or $Runtime -match '\s') {
-    [Console]::Error.WriteLine("Invalid -Runtime value '$Runtime': a runtime identifier must be non-empty and contain no whitespace.")
+# A runtime identifier is allow-listed: it starts with a letter or digit and holds only letters, digits, '.', '_'
+# and '-', so no quote, leading dash, path separator or whitespace can reach dotnet. \z also rejects a trailing newline.
+if ($Runtime -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\z') {
+    [Console]::Error.WriteLine("Invalid -Runtime value '$Runtime': a runtime identifier must start with a letter or digit and contain only letters, digits, '.', '_' and '-'.")
     exit 1
 }
 
-if ($PSBoundParameters.ContainsKey("OutputDir") -and [string]::IsNullOrWhiteSpace($OutputDir)) {
-    [Console]::Error.WriteLine("Invalid -OutputDir value: when specified, the output directory must not be empty or whitespace.")
-    exit 1
+if ($PSBoundParameters.ContainsKey("OutputDir")) {
+    if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+        [Console]::Error.WriteLine("Invalid -OutputDir value: when specified, the output directory must not be empty or whitespace.")
+        exit 1
+    }
+
+    if ($OutputDir.Contains('"')) {
+        [Console]::Error.WriteLine("Invalid -OutputDir value '$OutputDir': the output directory must not contain a double quote.")
+        exit 1
+    }
 }
 
 # Resolve the output directory. Existing contents are never deleted.
@@ -31,6 +40,12 @@ elseif ([System.IO.Path]::IsPathRooted($OutputDir)) {
 }
 else {
     $resolvedOutputDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutputDir))
+}
+
+# Drop trailing separators (except on a root): Windows PowerShell 5.1 does not double a trailing backslash before the
+# closing quote it adds around an argument containing spaces, so dotnet would otherwise receive a stray quote.
+if ($resolvedOutputDir -ne [System.IO.Path]::GetPathRoot($resolvedOutputDir)) {
+    $resolvedOutputDir = $resolvedOutputDir.TrimEnd([char[]]@('\', '/'))
 }
 
 $solutionPath = Join-Path $repoRoot "CreateAiStructure.slnx"
