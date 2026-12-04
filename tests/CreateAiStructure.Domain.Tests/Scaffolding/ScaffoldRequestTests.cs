@@ -17,6 +17,36 @@ public class ScaffoldRequestTests
         "\r\n",
     };
 
+    public static TheoryData<string, bool> ProjectTypesWithForceOverwrite
+    {
+        get
+        {
+            var data = new TheoryData<string, bool>();
+            foreach (var projectType in ProjectType.All)
+            {
+                data.Add(projectType.CanonicalName, false);
+                data.Add(projectType.CanonicalName, true);
+            }
+
+            return data;
+        }
+    }
+
+    public static TheoryData<string?, bool> BlankDirectoriesWithForceOverwrite
+    {
+        get
+        {
+            var data = new TheoryData<string?, bool>();
+            foreach (string? directory in BlankDirectories)
+            {
+                data.Add(directory, false);
+                data.Add(directory, true);
+            }
+
+            return data;
+        }
+    }
+
     private static RepositoryName ValidRepositoryName() => RepositoryName.Create("my-repo").Value;
 
     // ---- Create: success ----
@@ -97,5 +127,87 @@ public class ScaffoldRequestTests
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("ScaffoldRequest.WorkingDirectoryRequired");
         result.Error.Message.Should().NotBeNullOrWhiteSpace();
+    }
+
+    // ---- Create: ForceOverwrite ----
+
+    [Fact]
+    public void Create_with_three_arguments_defaults_force_overwrite_to_false()
+    {
+        var result = ScaffoldRequest.Create(ProjectType.Api, ValidRepositoryName(), ValidWorkingDirectory);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.ForceOverwrite.Should().BeFalse();
+    }
+
+    [Theory]
+    [MemberData(nameof(ProjectTypesWithForceOverwrite))]
+    public void Create_exposes_force_overwrite_for_every_project_type(string projectTypeName, bool forceOverwrite)
+    {
+        var projectType = ProjectType.Parse(projectTypeName).Value;
+        var repositoryName = ValidRepositoryName();
+
+        var result = ScaffoldRequest.Create(projectType, repositoryName, ValidWorkingDirectory, forceOverwrite);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.ForceOverwrite.Should().Be(forceOverwrite);
+        result.Value.ProjectType.Should().BeSameAs(projectType);
+        result.Value.RepositoryName.Should().BeSameAs(repositoryName);
+        result.Value.WorkingDirectory.Should().Be(ValidWorkingDirectory);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Create_fails_when_project_type_is_null_regardless_of_force_overwrite(bool forceOverwrite)
+    {
+        var result = ScaffoldRequest.Create(null, ValidRepositoryName(), ValidWorkingDirectory, forceOverwrite);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("ScaffoldRequest.ProjectTypeRequired");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Create_fails_when_repository_name_is_null_regardless_of_force_overwrite(bool forceOverwrite)
+    {
+        var result = ScaffoldRequest.Create(ProjectType.WebApp, null, ValidWorkingDirectory, forceOverwrite);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("ScaffoldRequest.RepositoryNameRequired");
+    }
+
+    [Theory]
+    [MemberData(nameof(BlankDirectoriesWithForceOverwrite))]
+    public void Create_fails_when_working_directory_is_blank_regardless_of_force_overwrite(
+        string? workingDirectory, bool forceOverwrite)
+    {
+        var result = ScaffoldRequest.Create(ProjectType.WebApp, ValidRepositoryName(), workingDirectory, forceOverwrite);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("ScaffoldRequest.WorkingDirectoryRequired");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Create_reports_project_type_first_when_all_inputs_are_missing(bool forceOverwrite)
+    {
+        var result = ScaffoldRequest.Create(null, null, null, forceOverwrite);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("ScaffoldRequest.ProjectTypeRequired");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Create_reports_repository_name_before_working_directory(bool forceOverwrite)
+    {
+        var result = ScaffoldRequest.Create(ProjectType.Console, null, " ", forceOverwrite);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("ScaffoldRequest.RepositoryNameRequired");
     }
 }
