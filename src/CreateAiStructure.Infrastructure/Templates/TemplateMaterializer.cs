@@ -6,36 +6,48 @@ using CreateAiStructure.Domain.Templates;
 namespace CreateAiStructure.Infrastructure.Templates;
 
 /// <summary>
-/// Materializes a <see cref="TemplateManifest"/> into a target directory in two phases (Epic #2 FR-4, Epic #43):
-/// a pre-flight phase that validates and renders every file in memory with zero writes, then a write phase.
+/// Materializes a <see cref="TemplateManifest"/> into a target directory in two phases (Epic #2 FR-4, Epic #43,
+/// Epic #75): a pre-flight phase that validates and renders every file in memory with zero writes, then a write phase.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Two modes share the same pre-flight and write phases:
+/// Three modes share the same pre-flight and write phases:
 /// <list type="bullet">
 /// <item><description>
 /// <see cref="MaterializeAsync(TemplateManifest, TemplateRenderContext, string, CancellationToken)"/> (strict) fails
 /// with <c>TemplateMaterializer.TargetFileAlreadyExists</c> when any destination already exists.
 /// </description></item>
 /// <item><description>
-/// <see cref="MaterializeMissingAsync(TemplateManifest, TemplateRenderContext, string, CancellationToken)"/>
-/// (incremental) reports existing destinations as skipped without reading, rendering or overwriting them, writes only
-/// the missing files, and creates no directory and writes nothing when every file already exists. It also rejects a
-/// target root that is an existing file with <c>TemplateMaterializer.InvalidTargetDirectory</c>. Before reading a
-/// missing file it rejects a destination that is an existing directory
-/// (<c>TemplateMaterializer.TargetPathIsDirectory</c>) and a destination whose ancestor beneath the target root is an
-/// existing file (<c>TemplateMaterializer.AncestorPathIsFile</c>, nearest ancestor first), and it maps an
-/// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> thrown by any existence probe to
-/// <c>TemplateMaterializer.FileSystemAccessFailed</c> naming the inspected path.
+/// <see cref="MaterializeMissingAsync(TemplateManifest, TemplateRenderContext, string, CancellationToken)"/>, or
+/// <see cref="MaterializeMissingAsync(TemplateManifest, TemplateRenderContext, string, bool, CancellationToken)"/>
+/// with <c>forceOverwrite: false</c> (incremental skip), reports existing destinations as skipped without reading,
+/// rendering or overwriting them, writes only the missing files, and creates no directory and writes nothing when
+/// every file already exists. <c>OverwrittenFiles</c> is always empty.
+/// </description></item>
+/// <item><description>
+/// <see cref="MaterializeMissingAsync(TemplateManifest, TemplateRenderContext, string, bool, CancellationToken)"/>
+/// with <c>forceOverwrite: true</c> (incremental overwrite) reads, renders and overwrites existing manifest destinations
+/// in place alongside the missing ones, reporting every written file in <c>WrittenFiles</c> and the pre-existing subset
+/// in <c>OverwrittenFiles</c>; <c>SkippedFiles</c> is always empty. Files outside the manifest are never touched, and
+/// a failure anywhere in the pre-flight phase leaves every existing file untouched.
 /// </description></item>
 /// </list>
+/// </para>
+/// <para>
+/// Both incremental modes reject a target root that is an existing file with
+/// <c>TemplateMaterializer.InvalidTargetDirectory</c>. Before reading a missing file they reject a destination that is
+/// an existing directory (<c>TemplateMaterializer.TargetPathIsDirectory</c>) and a destination whose ancestor beneath
+/// the target root is an existing file (<c>TemplateMaterializer.AncestorPathIsFile</c>, nearest ancestor first); an
+/// existing destination is a regular file and needs neither probe. They map an <see cref="IOException"/> or
+/// <see cref="UnauthorizedAccessException"/> thrown by any existence probe to
+/// <c>TemplateMaterializer.FileSystemAccessFailed</c> naming the inspected path.
 /// </para>
 /// <para>
 /// The pre-flight phase rejects unsafe template paths, two template paths that resolve to the same destination
 /// (compared case-insensitively on every OS, <c>TemplateMaterializer.DuplicateDestination</c>; checked before any
 /// existence probe), and, in strict mode, destinations that already exist, before any directory is created or any
-/// file is written. Cancellation is never mapped to a failure result: an <see cref="OperationCanceledException"/>
-/// always propagates to the caller.
+/// file is written or overwritten. Cancellation is never mapped to a failure result: an
+/// <see cref="OperationCanceledException"/> always propagates to the caller.
 /// </para>
 /// <para>
 /// Frozen <see cref="IFileSystem"/> boundary: all filesystem access goes through <see cref="IFileSystem"/>; this class
@@ -109,11 +121,22 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
         TemplateManifest manifest,
         TemplateRenderContext context,
         string targetDirectory,
+        CancellationToken cancellationToken = default) =>
+        MaterializeMissingAsync(manifest, context, targetDirectory, forceOverwrite: false, cancellationToken);
+
+    /// <inheritdoc />
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="manifest"/> or <paramref name="context"/> is null.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
+    public Task<Result<TemplateMaterializationResult>> MaterializeMissingAsync(
+        TemplateManifest manifest,
+        TemplateRenderContext context,
+        string targetDirectory,
+        bool forceOverwrite,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(manifest);
 
-        return MaterializeMissingAsync(manifest.Files, context, targetDirectory, cancellationToken);
+        return MaterializeMissingAsync(manifest.Files, context, targetDirectory, forceOverwrite, cancellationToken);
     }
 
     /// <summary>
@@ -185,8 +208,8 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
 
     /// <summary>
     /// Incrementally materializes <paramref name="relativePaths"/> into <paramref name="targetDirectory"/>: existing
-    /// destinations are skipped without being read, rendered or overwritten, and only missing files are written. The
-    /// public overload delegates here with <see cref="TemplateManifest.Files"/>; tests use this seam to supply unsafe
+    /// destinations are skipped without being read, rendered or overwritten, and only missing files are written.
+    /// Equivalent to the force-overwrite seam with <c>forceOverwrite: false</c>; tests use this seam to supply unsafe
     /// paths.
     /// </summary>
     /// <param name="relativePaths">The forward-slash relative template paths, in write order.</param>
@@ -196,7 +219,34 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
     /// <returns>
     /// The normalized full paths of the written and skipped files, each in input order, disjoint, and together
     /// covering every input path; or the first failure encountered, in which case nothing has been written unless the
-    /// failure is <c>TemplateMaterializer.WriteFailed</c> (no rollback). Phase A failures specific to this mode are
+    /// failure is <c>TemplateMaterializer.WriteFailed</c> (no rollback).
+    /// </returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="context"/> is null.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
+    internal Task<Result<TemplateMaterializationResult>> MaterializeMissingAsync(
+        IReadOnlyList<string> relativePaths,
+        TemplateRenderContext context,
+        string targetDirectory,
+        CancellationToken cancellationToken) =>
+        MaterializeMissingAsync(relativePaths, context, targetDirectory, forceOverwrite: false, cancellationToken);
+
+    /// <summary>
+    /// Incrementally materializes <paramref name="relativePaths"/> into <paramref name="targetDirectory"/>. Missing
+    /// destinations are always written. Existing destinations are skipped without being read, rendered or overwritten
+    /// when <paramref name="forceOverwrite"/> is <see langword="false"/>, and are read, rendered and overwritten when it
+    /// is <see langword="true"/>. The public overloads delegate here with <see cref="TemplateManifest.Files"/>; tests
+    /// use this seam to supply unsafe paths.
+    /// </summary>
+    /// <param name="relativePaths">The forward-slash relative template paths, in write order.</param>
+    /// <param name="context">The values used to replace the template tokens.</param>
+    /// <param name="targetDirectory">The directory the files are written into.</param>
+    /// <param name="forceOverwrite">Whether existing destinations are overwritten instead of skipped.</param>
+    /// <param name="cancellationToken">A token that cancels the operation.</param>
+    /// <returns>
+    /// The normalized full paths of the written, skipped and overwritten files, each in input order: written and
+    /// skipped are disjoint and together cover every input path, and overwritten is the subset of written files that
+    /// already existed. Or the first failure encountered, in which case nothing has been written or overwritten unless
+    /// the failure is <c>TemplateMaterializer.WriteFailed</c> (no rollback). Phase A failures specific to this mode are
     /// <c>TemplateMaterializer.TargetPathIsDirectory</c>, <c>TemplateMaterializer.AncestorPathIsFile</c> and
     /// <c>TemplateMaterializer.FileSystemAccessFailed</c>.
     /// </returns>
@@ -206,6 +256,7 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
         IReadOnlyList<string> relativePaths,
         TemplateRenderContext context,
         string targetDirectory,
+        bool forceOverwrite,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -230,10 +281,12 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
                 $"Target directory '{root.Value}' is an existing file.");
         }
 
-        // Phase A: validate every path, skip existing destinations, and read and render only the missing files in
-        // memory. No directory is created and nothing is written. Duplicates are rejected before the existence probe.
+        // Phase A: validate every path, skip (or, when forcing, queue for overwrite) existing destinations, and read and
+        // render every file to be written in memory. No directory is created and nothing is written or overwritten.
+        // Duplicates are rejected before the existence probe.
         var pendingWrites = new List<(string Destination, string Content)>(relativePaths.Count);
         var skippedPaths = new List<string>();
+        var overwrittenPaths = new List<string>();
         var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var relativePath in relativePaths)
         {
@@ -253,14 +306,22 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
 
             if (exists.Value)
             {
-                skippedPaths.Add(destination.Value);
-                continue;
-            }
+                if (!forceOverwrite)
+                {
+                    skippedPaths.Add(destination.Value);
+                    continue;
+                }
 
-            var writable = EnsureMissingDestinationIsWritable(root.Value, destination.Value, relativePath);
-            if (writable.IsFailure)
+                // An existing regular file: no directory or ancestor probe is needed before overwriting it.
+                overwrittenPaths.Add(destination.Value);
+            }
+            else
             {
-                return Result<TemplateMaterializationResult>.Failure(writable.Error);
+                var writable = EnsureMissingDestinationIsWritable(root.Value, destination.Value, relativePath);
+                if (writable.IsFailure)
+                {
+                    return Result<TemplateMaterializationResult>.Failure(writable.Error);
+                }
             }
 
             var content = await _resourceProvider.ReadTemplateAsync(relativePath, cancellationToken);
@@ -273,17 +334,18 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
         }
 
         var skipped = Array.AsReadOnly(skippedPaths.ToArray());
+        var overwritten = Array.AsReadOnly(overwrittenPaths.ToArray());
         if (pendingWrites.Count == 0)
         {
             return Result<TemplateMaterializationResult>.Success(
-                new TemplateMaterializationResult(Array.AsReadOnly(Array.Empty<string>()), skipped));
+                new TemplateMaterializationResult(Array.AsReadOnly(Array.Empty<string>()), skipped, overwritten));
         }
 
-        // Phase B: create parent directories and write the missing files in order.
+        // Phase B: create parent directories and write (or overwrite) the rendered files in order.
         var written = await WritePendingAsync(pendingWrites, cancellationToken);
         return written.IsSuccess
             ? Result<TemplateMaterializationResult>.Success(
-                new TemplateMaterializationResult(Array.AsReadOnly(written.Value), skipped))
+                new TemplateMaterializationResult(Array.AsReadOnly(written.Value), skipped, overwritten))
             : Result<TemplateMaterializationResult>.Failure(written.Error);
     }
 
