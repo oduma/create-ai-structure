@@ -122,6 +122,90 @@ public class CliOutputFormatterTests
         lines[1].Should().Be(expected);
     }
 
+    private static ScaffoldResult ResultWithOverwrites(int written, int skipped, int overwritten) =>
+        new(
+            RepositoryDirectory,
+            Paths(written, "written"),
+            StartedT3DesktopApp: true,
+            Reminder,
+            RepositoryProvisioningMode.UpdatedExistingLocal,
+            Paths(skipped, "skipped"),
+            CommittedChanges: true,
+            Paths(overwritten, "written"));
+
+    [Theory]
+    [InlineData(0, 0, "No missing template files to write (0 existing files skipped).")]
+    [InlineData(0, 1, "No missing template files to write (1 existing file skipped).")]
+    [InlineData(0, 24, "No missing template files to write (24 existing files skipped).")]
+    [InlineData(1, 0, "Materialized 1 file.")]
+    [InlineData(24, 0, "Materialized 24 files.")]
+    [InlineData(1, 1, "Materialized 1 missing file (1 existing file skipped).")]
+    [InlineData(23, 1, "Materialized 23 missing files (1 existing file skipped).")]
+    [InlineData(21, 3, "Materialized 21 missing files (3 existing files skipped).")]
+    public void FormatSuccess_line_two_is_unchanged_when_zero_files_were_overwritten_via_the_full_constructor(
+        int written, int skipped, string expected)
+    {
+        var lines = CliOutputFormatter.FormatSuccess(ResultWithOverwrites(written, skipped, overwritten: 0));
+
+        lines.Should().HaveCount(5);
+        lines[1].Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(1, 1, "Materialized 1 file (1 overwritten).")]
+    [InlineData(2, 1, "Materialized 2 files (1 overwritten).")]
+    [InlineData(24, 1, "Materialized 24 files (1 overwritten).")]
+    [InlineData(24, 3, "Materialized 24 files (3 overwritten).")]
+    [InlineData(24, 24, "Materialized 24 files (24 overwritten).")]
+    public void FormatSuccess_line_two_reports_overwritten_files_when_none_were_skipped(
+        int written, int overwritten, string expected)
+    {
+        var lines = CliOutputFormatter.FormatSuccess(ResultWithOverwrites(written, skipped: 0, overwritten));
+
+        lines.Should().HaveCount(5);
+        lines[1].Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(4, 1, 2, "Materialized 4 files (2 overwritten, 1 existing file skipped).")]
+    [InlineData(4, 2, 2, "Materialized 4 files (2 overwritten, 2 existing files skipped).")]
+    [InlineData(1, 1, 1, "Materialized 1 file (1 overwritten, 1 existing file skipped).")]
+    [InlineData(24, 3, 1, "Materialized 24 files (1 overwritten, 3 existing files skipped).")]
+    public void FormatSuccess_line_two_reports_overwritten_and_skipped_files_defensively(
+        int written, int skipped, int overwritten, string expected)
+    {
+        var lines = CliOutputFormatter.FormatSuccess(ResultWithOverwrites(written, skipped, overwritten));
+
+        lines.Should().HaveCount(5);
+        lines[1].Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(0, 1, "No missing template files to write (0 existing files skipped).")]
+    [InlineData(1, 3, "No missing template files to write (1 existing file skipped).")]
+    [InlineData(24, 2, "No missing template files to write (24 existing files skipped).")]
+    public void FormatSuccess_line_two_checks_zero_written_files_first_even_when_overwritten_files_are_reported(
+        int skipped, int overwritten, string expected)
+    {
+        var lines = CliOutputFormatter.FormatSuccess(ResultWithOverwrites(written: 0, skipped, overwritten));
+
+        lines.Should().HaveCount(5);
+        lines[1].Should().Be(expected);
+    }
+
+    [Fact]
+    public void FormatSuccess_returns_exactly_five_summary_lines_in_order_when_files_were_overwritten()
+    {
+        var lines = CliOutputFormatter.FormatSuccess(ResultWithOverwrites(written: 24, skipped: 0, overwritten: 3));
+
+        lines.Should().Equal(
+            "Reused existing local repository at /repos/demo (synced with origin/main)",
+            "Materialized 24 files (3 overwritten).",
+            "Committed and pushed scaffold changes to origin/main.",
+            "Started the T3 Code desktop app.",
+            "Reminder text.");
+    }
+
     // ---- Line 3: commit status ----
 
     [Theory]

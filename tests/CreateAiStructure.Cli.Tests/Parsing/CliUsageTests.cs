@@ -13,6 +13,13 @@ public class CliUsageTests
             "Usage: create-ai-structure --type <webApp|api|console|MAUI> --repo <repository-name>");
     }
 
+    [Fact]
+    public void Text_starts_with_the_synopsis_including_the_optional_force_overwrite_flag()
+    {
+        CliUsage.Text.Should().StartWith(
+            "Usage: create-ai-structure --type <webApp|api|console|MAUI> --repo <repository-name> [--force-overwrite [true|false]]");
+    }
+
     [Theory]
     [InlineData("--type")]
     [InlineData("--repo")]
@@ -20,9 +27,42 @@ public class CliUsageTests
     [InlineData("-v|--version")]
     [InlineData("--type=")]
     [InlineData("--repo=")]
+    [InlineData("--force-overwrite")]
+    [InlineData("--force-overwrite=")]
     public void Text_lists_every_flag(string flag)
     {
         CliUsage.Text.Should().Contain(flag);
+    }
+
+    [Fact]
+    public void Text_documents_the_force_overwrite_option_in_the_options_section()
+    {
+        var options = OptionsSection();
+
+        options.Should().Contain("--force-overwrite [true|false]");
+        options.Should().Contain("--force-overwrite=<true|false>");
+    }
+
+    [Fact]
+    public void Text_explains_that_force_overwrite_overwrites_existing_template_files_and_defaults_to_false()
+    {
+        var options = OptionsSection();
+        var forceOverwriteDescription = options[options.IndexOf("--force-overwrite [true|false]", StringComparison.Ordinal)..];
+
+        forceOverwriteDescription.Should().ContainEquivalentOf("overwrite");
+        forceOverwriteDescription.Should().ContainEquivalentOf("existing template files");
+        forceOverwriteDescription.Should().ContainEquivalentOf("default");
+        forceOverwriteDescription.Should().Contain("false");
+    }
+
+    private static string OptionsSection()
+    {
+        var text = CliUsage.Text;
+        var start = text.IndexOf("Options:", StringComparison.Ordinal);
+        var end = text.IndexOf("Supported project types:", StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0);
+        end.Should().BeGreaterThan(start);
+        return text[start..end];
     }
 
     [Fact]

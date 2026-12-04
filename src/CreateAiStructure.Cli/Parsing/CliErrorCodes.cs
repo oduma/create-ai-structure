@@ -20,4 +20,7 @@ public static class CliErrorCodes
 
     /// <summary>A token was not recognised as a supported option.</summary>
     public const string UnknownArgument = "Cli.UnknownArgument";
+
+    /// <summary>An option was supplied with an invalid value.</summary>
+    public const string InvalidOptionValue = "Cli.InvalidOptionValue";
 }
