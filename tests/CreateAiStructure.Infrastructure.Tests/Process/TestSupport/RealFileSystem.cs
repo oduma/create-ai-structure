@@ -15,6 +15,11 @@ internal sealed class RealFileSystem : IFileSystem
 
     public void CreateDirectory(string path) => throw new NotSupportedException();
 
+    public bool IsReparsePoint(string path) => throw new NotSupportedException();
+
     public Task WriteAllTextUtf8NoBomAsync(string path, string content, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task WriteAllTextUtf8NoBomAsync(string path, string content, bool overwrite, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 }

@@ -53,7 +53,8 @@ public static class CliOutputFormatter
         return
         [
             FormatProvisioning(result),
-            FormatMaterialization(result.MaterializedFiles.Count, result.SkippedFiles.Count),
+            FormatMaterialization(
+                result.MaterializedFiles.Count, result.SkippedFiles.Count, result.OverwrittenFiles.Count),
             result.CommittedChanges ? ChangesCommittedMessage : NoChangesToCommitMessage,
             result.StartedT3DesktopApp ? T3StartedMessage : T3AlreadyRunningMessage,
             result.T3ImportReminder,
@@ -71,11 +72,18 @@ public static class CliOutputFormatter
             nameof(result), result.ProvisioningMode, "The repository provisioning mode is not defined."),
     };
 
-    private static string FormatMaterialization(int written, int skipped)
+    private static string FormatMaterialization(int written, int skipped, int overwritten)
     {
         if (written == 0)
         {
             return $"No missing template files to write ({Files(skipped, "existing ")} skipped).";
+        }
+
+        if (overwritten > 0)
+        {
+            return skipped == 0
+                ? $"Materialized {Files(written)} ({overwritten} overwritten)."
+                : $"Materialized {Files(written)} ({overwritten} overwritten, {Files(skipped, "existing ")} skipped).";
         }
 
         if (skipped == 0)

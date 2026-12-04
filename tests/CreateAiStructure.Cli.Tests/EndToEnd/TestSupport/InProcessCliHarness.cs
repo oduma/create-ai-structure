@@ -50,8 +50,11 @@ internal sealed class InProcessCliHarness : IDisposable
         Sandbox.Dispose();
     }
 
-    /// <summary>Runs <c>--type &lt;type&gt; --repo e2e-sample-repo</c> from <paramref name="currentDirectory"/> (default: the sandbox working directory).</summary>
-    public async Task<int> RunAsync(string type, string? currentDirectory = null)
+    /// <summary>
+    /// Runs <c>--type &lt;type&gt; --repo e2e-sample-repo</c>, followed by <paramref name="extraArguments"/> (if any),
+    /// from <paramref name="currentDirectory"/> (default: the sandbox working directory).
+    /// </summary>
+    public async Task<int> RunAsync(string type, string? currentDirectory = null, IReadOnlyList<string>? extraArguments = null)
     {
         var services = new ServiceCollection().AddCreateAiStructureServices(new ConsoleStreams(_out, _error));
         services.Replace(ServiceDescriptor.Singleton<IProcessRunner>(ProcessRunner));
@@ -61,13 +64,13 @@ internal sealed class InProcessCliHarness : IDisposable
         await using var provider = CliServiceProviderFactory.Build(services);
         var runner = provider.GetRequiredService<CliRunner>();
 
-        return await runner.RunAsync(["--type", type, "--repo", TestRepositoryName], CancellationToken.None);
+        return await runner.RunAsync(["--type", type, "--repo", TestRepositoryName, .. extraArguments ?? []], CancellationToken.None);
     }
 
-    /// <summary>Runs the CLI and asserts exit code 0 with an empty standard error.</summary>
-    public async Task RunSuccessfullyAsync(string type, string? currentDirectory = null)
+    /// <summary>Runs the CLI (see <see cref="RunAsync"/>) and asserts exit code 0 with an empty standard error.</summary>
+    public async Task RunSuccessfullyAsync(string type, string? currentDirectory = null, IReadOnlyList<string>? extraArguments = null)
     {
-        var exitCode = await RunAsync(type, currentDirectory);
+        var exitCode = await RunAsync(type, currentDirectory, extraArguments);
 
         StandardError.Should().BeEmpty();
         exitCode.Should().Be(CliExitCodes.Success);

@@ -115,7 +115,53 @@ public class CliRunnerTests
         { [], CliErrorCodes.MissingRequiredOptions, "The --type and --repo options are required." },
         { ["--bogus"], CliErrorCodes.UnknownArgument, "Unknown argument '--bogus'." },
         { ["--repo", "my-app"], CliErrorCodes.MissingRequiredOption, "The --type option is required." },
+        {
+            ["--type", "api", "--repo", "my-app", "--force-overwrite", "invalid"],
+            CliErrorCodes.InvalidOptionValue,
+            "The --force-overwrite option requires 'true' or 'false', but got 'invalid'."
+        },
+        {
+            ["--type", "api", "--repo", "my-app", "--force-overwrite=yes"],
+            CliErrorCodes.InvalidOptionValue,
+            "The --force-overwrite option requires 'true' or 'false', but got 'yes'."
+        },
+        {
+            ["--type", "api", "--repo", "my-app", "--force-overwrite", "--force-overwrite"],
+            CliErrorCodes.DuplicateOption,
+            "The --force-overwrite option was specified more than once."
+        },
+        { ["--force-overwrite", "true"], CliErrorCodes.MissingRequiredOption, "The --type option is required." },
     };
+
+    [Fact]
+    public async Task Invalid_force_overwrite_value_returns_usage_error_exit_code_two()
+    {
+        var exitCode = await _runner.RunAsync(["--type", "api", "--repo", "my-app", "--force-overwrite", "invalid"]);
+
+        exitCode.Should().Be(CliExitCodes.UsageError).And.Be(2);
+        _error.ToString().Should().StartWith("Error [Cli.InvalidOptionValue]:");
+        _orchestrator.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true, "--force-overwrite", "true")]
+    [InlineData(true, "--force-overwrite=TRUE")]
+    [InlineData(false, "--force-overwrite")]
+    [InlineData(false, "--force-overwrite=")]
+    [InlineData(false, "--force-overwrite", "false")]
+    public async Task Scaffold_passes_the_resolved_force_overwrite_value_to_the_orchestrator(
+        bool expectedForceOverwrite, params string[] extraArgs)
+    {
+        OrchestratorReturns(Result<ScaffoldResult>.Success(SuccessfulResult(startedT3: true)));
+
+        var exitCode = await _runner.RunAsync([.. ScaffoldArgs, .. extraArgs]);
+
+        exitCode.Should().Be(CliExitCodes.Success);
+        await _orchestrator.Received(1).ExecuteAsync(
+            Arg.Is<ScaffoldRequest>(request => request.ForceOverwrite == expectedForceOverwrite),
+            Arg.Any<CancellationToken>());
+    }
 
     [Theory]
     [MemberData(nameof(ParseFailures))]

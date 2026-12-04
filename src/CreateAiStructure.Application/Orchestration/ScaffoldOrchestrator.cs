@@ -11,8 +11,9 @@ namespace CreateAiStructure.Application.Orchestration;
 
 /// <summary>
 /// Runs the unified, idempotent scaffolding pipeline as a strict, fail-fast sequence: validate the required tools,
-/// prepare the repository (create, clone or sync it), materialize only the missing templates, finalize the repository
-/// idempotently and launch T3 Code. The first failing step's <see cref="DomainError"/> is returned unchanged and no
+/// prepare the repository (create, clone or sync it), materialize only the missing templates (optionally force-overwriting
+/// existing templates when <see cref="ScaffoldRequest.ForceOverwrite"/> is set), finalize the repository idempotently
+/// and launch T3 Code. The first failing step's <see cref="DomainError"/> is returned unchanged and no
 /// later step runs. A run that writes no files still finalizes and launches.
 /// </summary>
 public sealed class ScaffoldOrchestrator : IScaffoldOrchestrator
@@ -85,6 +86,7 @@ public sealed class ScaffoldOrchestrator : IScaffoldOrchestrator
             manifest,
             context,
             repositoryDirectory,
+            request.ForceOverwrite,
             cancellationToken).ConfigureAwait(false);
         if (materialized.IsFailure)
         {
@@ -113,6 +115,7 @@ public sealed class ScaffoldOrchestrator : IScaffoldOrchestrator
             launch.Value.ReminderMessage,
             prepared.Value.Mode,
             materialized.Value.SkippedFiles,
-            finalized.Value.CommittedChanges));
+            finalized.Value.CommittedChanges,
+            materialized.Value.OverwrittenFiles));
     }
 }

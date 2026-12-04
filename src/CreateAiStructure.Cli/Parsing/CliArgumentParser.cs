@@ -14,11 +14,15 @@ namespace CreateAiStructure.Cli.Parsing;
 /// Options accept the space form (<c>--type api</c>) and the equals form (<c>--type=api</c>, split on the first <c>=</c>).
 /// In the space form the next token is always taken as the value, even when it starts with <c>--</c>;
 /// such a value is then rejected (or accepted) by Domain validation.
+/// The optional <c>--force-overwrite</c> flag resolves to <see langword="false"/> when omitted, bare, or empty (<c>--force-overwrite=</c>);
+/// in the space form it consumes the next token only when that token does not start with <c>-</c>.
+/// Explicit values must be <c>true</c> or <c>false</c> (case-insensitive).
 /// </remarks>
 public sealed class CliArgumentParser
 {
     private const string TypeFlag = "--type";
     private const string RepoFlag = "--repo";
+    private const string ForceOverwriteFlag = "--force-overwrite";
 
     private readonly IEnvironmentProvider _environment;
 
@@ -89,12 +93,25 @@ public sealed class CliArgumentParser
             return MissingOption(RepoFlag);
         }
 
-        return CreateScaffoldCommand(rawType, rawRepo);
+        var forceOverwrite = values.TryGetValue(ForceOverwriteFlag, out var rawForce) && rawForce == bool.TrueString;
+
+        return CreateScaffoldCommand(rawType, rawRepo, forceOverwrite);
     }
 
     private static Result<(string Flag, string Value)> ReadOption(string[] args, ref int index)
     {
         var token = args[index];
+
+        if (string.Equals(token, ForceOverwriteFlag, StringComparison.Ordinal))
+        {
+            if (index + 1 >= args.Length || args[index + 1].StartsWith('-'))
+            {
+                return Result<(string, string)>.Success((token, bool.FalseString));
+            }
+
+            index++;
+            return ResolveBoolean(token, args[index]);
+        }
 
         if (IsOptionFlag(token))
         {
@@ -108,6 +125,14 @@ public sealed class CliArgumentParser
         }
 
         var separator = token.IndexOf('=');
+        if (separator >= 0 && string.Equals(token[..separator], ForceOverwriteFlag, StringComparison.Ordinal))
+        {
+            var value = token[(separator + 1)..];
+            return value.Length == 0
+                ? Result<(string, string)>.Success((ForceOverwriteFlag, bool.FalseString))
+                : ResolveBoolean(ForceOverwriteFlag, value);
+        }
+
         if (separator >= 0 && IsOptionFlag(token[..separator]))
         {
             var flag = token[..separator];
@@ -121,7 +146,25 @@ public sealed class CliArgumentParser
             new DomainError(CliErrorCodes.UnknownArgument, $"Unknown argument '{token}'."));
     }
 
-    private Result<CliCommand> CreateScaffoldCommand(string rawType, string rawRepo)
+    /// <summary>Normalizes an explicit boolean option value to <see cref="bool.TrueString"/> or <see cref="bool.FalseString"/>.</summary>
+    private static Result<(string Flag, string Value)> ResolveBoolean(string flag, string value)
+    {
+        if (string.Equals(value, bool.TrueString, StringComparison.OrdinalIgnoreCase))
+        {
+            return Result<(string, string)>.Success((flag, bool.TrueString));
+        }
+
+        if (string.Equals(value, bool.FalseString, StringComparison.OrdinalIgnoreCase))
+        {
+            return Result<(string, string)>.Success((flag, bool.FalseString));
+        }
+
+        return Result<(string, string)>.Failure(new DomainError(
+            CliErrorCodes.InvalidOptionValue,
+            $"The {flag} option requires 'true' or 'false', but got '{value}'."));
+    }
+
+    private Result<CliCommand> CreateScaffoldCommand(string rawType, string rawRepo, bool forceOverwrite)
     {
         var projectType = ProjectType.Parse(rawType);
         if (projectType.IsFailure)
@@ -136,7 +179,7 @@ public sealed class CliArgumentParser
         }
 
         var request = ScaffoldRequest.Create(
-            projectType.Value, repositoryName.Value, _environment.GetCurrentDirectory());
+            projectType.Value, repositoryName.Value, _environment.GetCurrentDirectory(), forceOverwrite);
 
         return request.IsSuccess
             ? Result<CliCommand>.Success(new ScaffoldCommand(request.Value))

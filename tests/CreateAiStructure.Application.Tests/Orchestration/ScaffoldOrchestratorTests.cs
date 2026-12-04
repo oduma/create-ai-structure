@@ -97,6 +97,7 @@ public class ScaffoldOrchestratorTests
                 Arg.Do<TemplateManifest>(m => capturedManifest = m),
                 Arg.Do<TemplateRenderContext>(c => capturedContext = c),
                 Arg.Any<string>(),
+                Arg.Any<bool>(),
                 Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(Result<TemplateMaterializationResult>.Success(
                 new TemplateMaterializationResult(_writtenFiles, _skippedFiles))));
@@ -117,9 +118,11 @@ public class ScaffoldOrchestratorTests
         _ = _preparer.Received(1).PrepareRepositoryAsync(Arg.Any<RepositoryName>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         _ = _preparer.Received(1).PrepareRepositoryAsync(request.RepositoryName, WorkingDirectory, token);
         _ = _materializer.Received(1).MaterializeMissingAsync(
-            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
         _ = _materializer.Received(1).MaterializeMissingAsync(
-            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, token);
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, false, token);
+        _ = _materializer.DidNotReceive().MaterializeMissingAsync(
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         _ = _finalizer.Received(1).FinalizeIdempotentlyAsync(
             Arg.Any<string>(), Arg.Any<IReadOnlyList<WorkflowLabelDefinition>>(), Arg.Any<CancellationToken>());
         _ = _finalizer.Received(1).FinalizeIdempotentlyAsync(RepositoryDirectory, WorkflowLabelCatalog.All, token);
@@ -139,7 +142,7 @@ public class ScaffoldOrchestratorTests
         {
             _ = _toolValidator.ValidateRequiredToolsAsync(RequiredTools.All, token);
             _ = _preparer.PrepareRepositoryAsync(request.RepositoryName, WorkingDirectory, token);
-            _ = _materializer.MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, token);
+            _ = _materializer.MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, false, token);
             _ = _finalizer.FinalizeIdempotentlyAsync(RepositoryDirectory, WorkflowLabelCatalog.All, token);
             _ = _launcher.LaunchAsync(RepositoryDirectory, token);
         });
@@ -162,6 +165,7 @@ public class ScaffoldOrchestratorTests
             Arg.Any<TemplateManifest>(),
             Arg.Is<TemplateRenderContext>(c => c.RepositorySlug == preparedSlug),
             RepositoryDirectory,
+            false,
             Arg.Any<CancellationToken>());
     }
 
@@ -173,7 +177,7 @@ public class ScaffoldOrchestratorTests
         ArrangeHappyPath(RepositoryProvisioningMode.UpdatedExistingLocal, committedChanges, startedDesktopApp: false);
         IReadOnlyList<string> noWrittenFiles = [];
         _materializer
-            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(Result<TemplateMaterializationResult>.Success(
                 new TemplateMaterializationResult(noWrittenFiles, _skippedFiles))));
 
@@ -202,7 +206,7 @@ public class ScaffoldOrchestratorTests
         _ = _toolValidator.Received(1).ValidateRequiredToolsAsync(RequiredTools.All, CancellationToken.None);
         _ = _preparer.Received(1).PrepareRepositoryAsync(request.RepositoryName, WorkingDirectory, CancellationToken.None);
         _ = _materializer.Received(1).MaterializeMissingAsync(
-            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, CancellationToken.None);
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, false, CancellationToken.None);
         _ = _finalizer.Received(1).FinalizeIdempotentlyAsync(RepositoryDirectory, WorkflowLabelCatalog.All, CancellationToken.None);
         _ = _launcher.Received(1).LaunchAsync(RepositoryDirectory, CancellationToken.None);
     }
@@ -219,7 +223,7 @@ public class ScaffoldOrchestratorTests
         _ = _toolValidator.Received(1).ValidateRequiredToolsAsync(RequiredTools.All, CancellationToken.None);
         _ = _preparer.Received(1).PrepareRepositoryAsync(request.RepositoryName, WorkingDirectory, CancellationToken.None);
         _ = _materializer.Received(1).MaterializeMissingAsync(
-            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, CancellationToken.None);
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, false, CancellationToken.None);
         _ = _finalizer.Received(1).FinalizeIdempotentlyAsync(RepositoryDirectory, WorkflowLabelCatalog.All, CancellationToken.None);
         _ = _launcher.Received(1).LaunchAsync(RepositoryDirectory, CancellationToken.None);
     }
@@ -266,7 +270,7 @@ public class ScaffoldOrchestratorTests
         ArrangeHappyPath(RepositoryProvisioningMode.Created, committedChanges: true, startedDesktopApp: true);
         var error = new DomainError("TemplateMaterializer.TargetPathIsDirectory", "is a directory");
         _materializer
-            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(Result<TemplateMaterializationResult>.Failure(error)));
 
         var result = await CreateSut().ExecuteAsync(CreateRequest(ProjectType.Maui));
@@ -322,6 +326,145 @@ public class ScaffoldOrchestratorTests
         (await act.Should().ThrowAsync<OperationCanceledException>()).Which.Should().BeSameAs(cancelled);
         ReceivedCallsOf(failingPort).Should().HaveCount(1);
         AssertNoCallsAfter(failingPort);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Force_overwrite_is_forwarded_verbatim_to_the_force_overwrite_overload(bool forceOverwrite)
+    {
+        var request = CreateRequest(ProjectType.Api, forceOverwrite);
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        ArrangeHappyPath(RepositoryProvisioningMode.UpdatedExistingLocal, committedChanges: true, startedDesktopApp: true);
+
+        var result = await CreateSut().ExecuteAsync(request, token);
+
+        result.IsSuccess.Should().BeTrue();
+        request.ForceOverwrite.Should().Be(forceOverwrite);
+        _ = _materializer.Received(1).MaterializeMissingAsync(
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        _ = _materializer.Received(1).MaterializeMissingAsync(
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, forceOverwrite, token);
+        _ = _materializer.DidNotReceive().MaterializeMissingAsync(
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), !forceOverwrite, Arg.Any<CancellationToken>());
+        _ = _materializer.DidNotReceive().MaterializeMissingAsync(
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ports_are_called_once_in_order_with_force_overwrite_and_token(bool forceOverwrite)
+    {
+        var request = CreateRequest(ProjectType.WebApp, forceOverwrite);
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        ArrangeHappyPath(RepositoryProvisioningMode.ClonedExistingRemote, committedChanges: true, startedDesktopApp: false);
+
+        var result = await CreateSut().ExecuteAsync(request, token);
+
+        result.IsSuccess.Should().BeTrue();
+        Received.InOrder(() =>
+        {
+            _ = _toolValidator.ValidateRequiredToolsAsync(RequiredTools.All, token);
+            _ = _preparer.PrepareRepositoryAsync(request.RepositoryName, WorkingDirectory, token);
+            _ = _materializer.MaterializeMissingAsync(
+                Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, forceOverwrite, token);
+            _ = _finalizer.FinalizeIdempotentlyAsync(RepositoryDirectory, WorkflowLabelCatalog.All, token);
+            _ = _launcher.LaunchAsync(RepositoryDirectory, token);
+        });
+        _ = _toolValidator.Received(1).ValidateRequiredToolsAsync(Arg.Any<IReadOnlyList<string>>(), token);
+        _ = _preparer.Received(1).PrepareRepositoryAsync(Arg.Any<RepositoryName>(), Arg.Any<string>(), token);
+        _ = _materializer.Received(1).MaterializeMissingAsync(
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), token);
+        _ = _finalizer.Received(1).FinalizeIdempotentlyAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<WorkflowLabelDefinition>>(), token);
+        _ = _launcher.Received(1).LaunchAsync(Arg.Any<string>(), token);
+    }
+
+    [Fact]
+    public async Task Overwritten_files_are_propagated_verbatim_to_the_scaffold_result()
+    {
+        IReadOnlyList<string> overwrittenFiles = [@"C:\work\repo\AGENTS.md", @"C:\work\repo\CLAUDE.md"];
+        IReadOnlyList<string> writtenFiles = [@"C:\work\repo\AGENTS.md", @"C:\work\repo\NEW.md", @"C:\work\repo\CLAUDE.md"];
+        IReadOnlyList<string> noSkippedFiles = [];
+        ArrangeHappyPath(RepositoryProvisioningMode.UpdatedExistingLocal, committedChanges: true, startedDesktopApp: true);
+        _materializer
+            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result<TemplateMaterializationResult>.Success(
+                new TemplateMaterializationResult(writtenFiles, noSkippedFiles, overwrittenFiles))));
+
+        var result = await CreateSut().ExecuteAsync(CreateRequest(ProjectType.Console, forceOverwrite: true));
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.OverwrittenFiles.Should().Equal(@"C:\work\repo\AGENTS.md", @"C:\work\repo\CLAUDE.md");
+        result.Value.OverwrittenFiles.Should().BeSameAs(overwrittenFiles);
+        result.Value.MaterializedFiles.Should().BeSameAs(writtenFiles);
+        result.Value.SkippedFiles.Should().BeSameAs(noSkippedFiles);
+        result.Value.ProvisioningMode.Should().Be(RepositoryProvisioningMode.UpdatedExistingLocal);
+        result.Value.CommittedChanges.Should().BeTrue();
+        result.Value.StartedT3DesktopApp.Should().BeTrue();
+        result.Value.T3ImportReminder.Should().Be(Reminder);
+        result.Value.RepositoryDirectory.Should().Be(RepositoryDirectory);
+    }
+
+    [Fact]
+    public async Task Empty_overwritten_files_are_propagated_to_the_scaffold_result()
+    {
+        IReadOnlyList<string> noOverwrittenFiles = [];
+        ArrangeHappyPath(RepositoryProvisioningMode.Created, committedChanges: true, startedDesktopApp: true);
+        _materializer
+            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result<TemplateMaterializationResult>.Success(
+                new TemplateMaterializationResult(_writtenFiles, _skippedFiles, noOverwrittenFiles))));
+
+        var result = await CreateSut().ExecuteAsync(CreateRequest(ProjectType.Maui));
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.OverwrittenFiles.Should().NotBeNull().And.BeEmpty();
+        result.Value.OverwrittenFiles.Should().BeSameAs(noOverwrittenFiles);
+        result.Value.MaterializedFiles.Should().BeSameAs(_writtenFiles);
+        result.Value.SkippedFiles.Should().BeSameAs(_skippedFiles);
+    }
+
+    [Fact]
+    public async Task Working_tree_dirty_failure_with_force_overwrite_is_returned_unchanged_and_no_later_port_is_called()
+    {
+        ArrangeHappyPath(RepositoryProvisioningMode.UpdatedExistingLocal, committedChanges: true, startedDesktopApp: true);
+        var error = new DomainError("Provisioning.WorkingTreeDirty", "dirty");
+        _preparer
+            .PrepareRepositoryAsync(Arg.Any<RepositoryName>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result<RepositoryPreparationResult>.Failure(error)));
+        var request = CreateRequest(ProjectType.Api, forceOverwrite: true);
+
+        var result = await CreateSut().ExecuteAsync(request);
+
+        request.ForceOverwrite.Should().BeTrue();
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().BeSameAs(error);
+        result.Error.Code.Should().Be("Provisioning.WorkingTreeDirty");
+        AssertNoCallsAfter(Port.RepositoryPreparer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reparse_point_failure_from_the_materializer_is_returned_unchanged_and_no_later_port_is_called(bool forceOverwrite)
+    {
+        ArrangeHappyPath(RepositoryProvisioningMode.UpdatedExistingLocal, committedChanges: true, startedDesktopApp: true);
+        var error = new DomainError("TemplateMaterializer.ReparsePointNotAllowed", "reparse point");
+        _materializer
+            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result<TemplateMaterializationResult>.Failure(error)));
+
+        var result = await CreateSut().ExecuteAsync(CreateRequest(ProjectType.WebApp, forceOverwrite));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().BeSameAs(error);
+        result.Error.Code.Should().Be("TemplateMaterializer.ReparsePointNotAllowed");
+        _ = _materializer.Received(1).MaterializeMissingAsync(
+            Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), RepositoryDirectory, forceOverwrite, Arg.Any<CancellationToken>());
+        AssertNoCallsAfter(Port.TemplateMaterializer);
     }
 
     [Fact]
@@ -388,8 +531,8 @@ public class ScaffoldOrchestratorTests
 
     private ScaffoldOrchestrator CreateSut() => new(_toolValidator, _preparer, _materializer, _finalizer, _launcher);
 
-    private static ScaffoldRequest CreateRequest(ProjectType projectType) =>
-        ScaffoldRequest.Create(projectType, RepositoryName.Create("repo").Value, WorkingDirectory).Value;
+    private static ScaffoldRequest CreateRequest(ProjectType projectType, bool forceOverwrite = false) =>
+        ScaffoldRequest.Create(projectType, RepositoryName.Create("repo").Value, WorkingDirectory, forceOverwrite).Value;
 
     private void ArrangeHappyPath(RepositoryProvisioningMode mode, bool committedChanges, bool startedDesktopApp)
     {
@@ -401,7 +544,7 @@ public class ScaffoldOrchestratorTests
             .Returns(Task.FromResult(Result<RepositoryPreparationResult>.Success(
                 new RepositoryPreparationResult(RepositoryDirectory, RepositorySlug, mode))));
         _materializer
-            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(Result<TemplateMaterializationResult>.Success(
                 new TemplateMaterializationResult(_writtenFiles, _skippedFiles))));
         _finalizer
@@ -428,7 +571,7 @@ public class ScaffoldOrchestratorTests
                 break;
             case Port.TemplateMaterializer:
                 _materializer
-                    .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                    .MaterializeMissingAsync(Arg.Any<TemplateManifest>(), Arg.Any<TemplateRenderContext>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
                     .ThrowsAsync(exception);
                 break;
             case Port.RepositoryFinalizer:

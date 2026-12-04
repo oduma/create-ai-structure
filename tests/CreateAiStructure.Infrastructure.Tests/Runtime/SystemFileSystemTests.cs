@@ -1,5 +1,6 @@
 using System.Text;
 using CreateAiStructure.Infrastructure.Runtime;
+using CreateAiStructure.Tests.Shared;
 using FluentAssertions;
 
 namespace CreateAiStructure.Infrastructure.Tests.Runtime;
@@ -10,6 +11,9 @@ namespace CreateAiStructure.Infrastructure.Tests.Runtime;
 /// </summary>
 public sealed class SystemFileSystemTests : IDisposable
 {
+    private const string KeepFileName = "keep.txt";
+    private const string KeepFileContent = "sentinel";
+
     private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
     private readonly RuntimeTempDirectory _temp = new();
@@ -270,6 +274,331 @@ public sealed class SystemFileSystemTests : IDisposable
         Action act = () => _sut.HasEntries(directoryPath!);
 
         AssertGuard(act, directoryPath, "directoryPath");
+    }
+
+    // ---- IsReparsePoint (Sub-Issue #83, AC-1) ----
+
+    [Fact]
+    public void IsReparsePoint_ReturnsFalse_ForRegularFile()
+    {
+        var file = _temp.Combine("regular.txt");
+        File.WriteAllText(file, "x");
+
+        _sut.IsReparsePoint(file).Should().BeFalse();
+    }
+
+    [Fact]
+    public void IsReparsePoint_ReturnsFalse_ForRegularDirectory()
+    {
+        var directory = _temp.Combine("regular-dir");
+        Directory.CreateDirectory(directory);
+
+        _sut.IsReparsePoint(directory).Should().BeFalse();
+    }
+
+    [Fact]
+    public void IsReparsePoint_ReturnsFalse_ForMissingFile()
+    {
+        _sut.IsReparsePoint(_temp.Combine("missing.txt")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void IsReparsePoint_ReturnsFalse_ForPathUnderMissingParent()
+    {
+        _sut.IsReparsePoint(_temp.Combine("missing-parent", "child.txt")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void IsReparsePoint_ReturnsTrue_ForLiveDirectoryJunction()
+    {
+        var (link, _) = CreateJunctionWithTarget();
+        try
+        {
+            _sut.IsReparsePoint(link).Should().BeTrue();
+        }
+        finally
+        {
+            DirectoryJunction.Delete(link);
+        }
+    }
+
+    [Fact]
+    public void IsReparsePoint_ReturnsTrue_ForDanglingDirectoryJunction()
+    {
+        var (link, target) = CreateJunctionWithTarget();
+        try
+        {
+            Directory.Delete(target, recursive: true);
+            Directory.Exists(target).Should().BeFalse("the junction must be dangling for this test");
+
+            _sut.IsReparsePoint(link).Should().BeTrue();
+        }
+        finally
+        {
+            DirectoryJunction.Delete(link);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(NullOrWhiteSpace))]
+    public void IsReparsePoint_Throws_ForNullOrBlankPath(string? path)
+    {
+        Action act = () => _sut.IsReparsePoint(path!);
+
+        AssertGuard(act, path, "path");
+    }
+
+    // ---- WriteAllTextUtf8NoBomAsync with overwrite (Sub-Issue #83, AC-2) ----
+
+    [Fact]
+    public async Task WriteAllTextUtf8NoBomAsync_OverwriteFalse_CreatesNewFileWithoutBom()
+    {
+        var file = _temp.Combine("new.md");
+        const string content = "café üß 中文 ☃\nline2";
+
+        await _sut.WriteAllTextUtf8NoBomAsync(file, content, overwrite: false);
+
+        var bytes = await File.ReadAllBytesAsync(file);
+        bytes.Should().Equal(new UTF8Encoding(false).GetBytes(content));
+        bytes.Take(Utf8Bom.Length).Should().NotEqual(Utf8Bom);
+        (await File.ReadAllTextAsync(file, Encoding.UTF8)).Should().Be(content);
+    }
+
+    [Fact]
+    public async Task WriteAllTextUtf8NoBomAsync_OverwriteFalse_Throws_AndKeepsContent_WhenFileExists()
+    {
+        var file = _temp.Combine("existing.txt");
+        await File.WriteAllTextAsync(file, "original");
+
+        var act = () => _sut.WriteAllTextUtf8NoBomAsync(file, "replacement", overwrite: false);
+
+        await act.Should().ThrowAsync<IOException>();
+        (await File.ReadAllTextAsync(file)).Should().Be("original");
+    }
+
+    [Fact]
+    public async Task WriteAllTextUtf8NoBomAsync_OverwriteTrue_OverwritesExistingContent()
+    {
+        var file = _temp.Combine("existing.txt");
+        await File.WriteAllTextAsync(file, "a much longer original content that must disappear entirely");
+
+        await _sut.WriteAllTextUtf8NoBomAsync(file, "short", overwrite: true);
+
+        (await File.ReadAllBytesAsync(file)).Should().Equal(Encoding.UTF8.GetBytes("short"));
+    }
+
+    [Fact]
+    public async Task WriteAllTextUtf8NoBomAsync_OverwriteTrue_CreatesNewFileWithoutBom()
+    {
+        var file = _temp.Combine("new-overwrite.md");
+        const string content = "naïve ✓";
+
+        await _sut.WriteAllTextUtf8NoBomAsync(file, content, overwrite: true);
+
+        (await File.ReadAllBytesAsync(file)).Should().Equal(new UTF8Encoding(false).GetBytes(content));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WriteAllTextUtf8NoBomAsync_WithOverwrite_WritesEmptyFile_ForEmptyContent(bool overwrite)
+    {
+        var file = _temp.Combine($"empty-{overwrite}.txt");
+
+        await _sut.WriteAllTextUtf8NoBomAsync(file, string.Empty, overwrite);
+
+        File.Exists(file).Should().BeTrue();
+        (await File.ReadAllBytesAsync(file)).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WriteAllTextUtf8NoBomAsync_WithOverwrite_Throws_AndLeavesTargetUntouched_WhenPathIsJunction(bool overwrite)
+    {
+        var (link, target) = CreateJunctionWithTarget();
+        try
+        {
+            var act = () => _sut.WriteAllTextUtf8NoBomAsync(link, "malicious", overwrite);
+
+            await act.Should().ThrowExactlyAsync<IOException>();
+            AssertJunctionTargetUntouched(link, target);
+        }
+        finally
+        {
+            DirectoryJunction.Delete(link);
+        }
+    }
+
+    [Fact]
+    public async Task WriteAllTextUtf8NoBomAsync_Throws_AndLeavesTargetUntouched_WhenPathIsJunction()
+    {
+        var (link, target) = CreateJunctionWithTarget();
+        try
+        {
+            var act = () => _sut.WriteAllTextUtf8NoBomAsync(link, "malicious");
+
+            await act.Should().ThrowExactlyAsync<IOException>();
+            AssertJunctionTargetUntouched(link, target);
+        }
+        finally
+        {
+            DirectoryJunction.Delete(link);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WriteAllTextUtf8NoBomAsync_WithOverwrite_Throws_AndLeavesTargetUntouched_WhenPathIsDanglingJunction(bool overwrite)
+    {
+        var (link, target) = CreateJunctionWithTarget();
+        try
+        {
+            Directory.Delete(target, recursive: true);
+
+            var act = () => _sut.WriteAllTextUtf8NoBomAsync(link, "malicious", overwrite);
+
+            await act.Should().ThrowExactlyAsync<IOException>();
+            Directory.Exists(target).Should().BeFalse("a refused write must not materialize the junction target");
+            File.Exists(target).Should().BeFalse();
+        }
+        finally
+        {
+            DirectoryJunction.Delete(link);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WriteAllTextUtf8NoBomAsync_WithOverwrite_Throws_AndCreatesNoFile_ForPreCancelledToken(bool overwrite)
+    {
+        var file = _temp.Combine($"cancelled-{overwrite}.txt");
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => _sut.WriteAllTextUtf8NoBomAsync(file, "content", overwrite, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        File.Exists(file).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task WriteAllTextUtf8NoBomAsync_Throws_AndCreatesNoFile_ForPreCancelledToken()
+    {
+        var file = _temp.Combine("cancelled-3arg.txt");
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => _sut.WriteAllTextUtf8NoBomAsync(file, "content", cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        File.Exists(file).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task WriteAllTextUtf8NoBomAsync_OverwriteTrue_KeepsExistingContent_ForPreCancelledToken()
+    {
+        var file = _temp.Combine("existing-cancelled.txt");
+        await File.WriteAllTextAsync(file, "original");
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => _sut.WriteAllTextUtf8NoBomAsync(file, "replacement", overwrite: true, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        (await File.ReadAllTextAsync(file)).Should().Be("original");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WriteAllTextUtf8NoBomAsync_WithOverwrite_ChecksCancellation_BeforeReparsePointInspection(bool overwrite)
+    {
+        var (link, target) = CreateJunctionWithTarget();
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            await cts.CancelAsync();
+
+            var act = () => _sut.WriteAllTextUtf8NoBomAsync(link, "malicious", overwrite, cts.Token);
+
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            AssertJunctionTargetUntouched(link, target);
+        }
+        finally
+        {
+            DirectoryJunction.Delete(link);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(NullOrWhiteSpace))]
+    public async Task WriteAllTextUtf8NoBomAsync_OverwriteFalse_Throws_ForNullOrBlankPath(string? path)
+    {
+        var act = () => _sut.WriteAllTextUtf8NoBomAsync(path!, "content", overwrite: false);
+
+        await AssertGuardAsync(act, path, "path");
+    }
+
+    [Theory]
+    [MemberData(nameof(NullOrWhiteSpace))]
+    public async Task WriteAllTextUtf8NoBomAsync_OverwriteTrue_Throws_ForNullOrBlankPath(string? path)
+    {
+        var act = () => _sut.WriteAllTextUtf8NoBomAsync(path!, "content", overwrite: true);
+
+        await AssertGuardAsync(act, path, "path");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WriteAllTextUtf8NoBomAsync_WithOverwrite_Throws_ForNullContent(bool overwrite)
+    {
+        var file = _temp.Combine($"null-{overwrite}.txt");
+
+        var act = () => _sut.WriteAllTextUtf8NoBomAsync(file, null!, overwrite);
+
+        (await act.Should().ThrowExactlyAsync<ArgumentNullException>()).Which.ParamName.Should().Be("content");
+        File.Exists(file).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Creates <c>target/</c> holding <c>keep.txt</c> and a directory junction <c>link</c> pointing at it.
+    /// Callers must remove the link with <see cref="DirectoryJunction.Delete"/> (never recursively).
+    /// </summary>
+    private (string Link, string Target) CreateJunctionWithTarget()
+    {
+        var target = _temp.Combine("junction-target");
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, KeepFileName), KeepFileContent);
+        var link = _temp.Combine("junction-link");
+
+        DirectoryJunction.Create(link, target);
+
+        return (link, target);
+    }
+
+    private static void AssertJunctionTargetUntouched(string link, string target)
+    {
+        Directory.GetFileSystemEntries(target).Should().ContainSingle()
+            .Which.Should().Be(Path.Combine(target, KeepFileName));
+        File.ReadAllText(Path.Combine(target, KeepFileName)).Should().Be(KeepFileContent);
+        new DirectoryInfo(link).Attributes.HasFlag(FileAttributes.ReparsePoint)
+            .Should().BeTrue("the junction itself must not be replaced by a regular file");
+    }
+
+    private static async Task AssertGuardAsync(Func<Task> act, string? value, string paramName)
+    {
+        if (value is null)
+        {
+            (await act.Should().ThrowExactlyAsync<ArgumentNullException>()).Which.ParamName.Should().Be(paramName);
+        }
+        else
+        {
+            (await act.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be(paramName);
+        }
     }
 
     private static void AssertGuard(Action act, string? value, string paramName)

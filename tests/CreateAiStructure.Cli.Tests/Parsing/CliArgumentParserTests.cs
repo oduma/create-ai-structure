@@ -343,4 +343,313 @@ public class CliArgumentParserTests
     {
         ShouldFail(Parse("--type", "nope", "--repo", "../x"), "ProjectType.Unsupported");
     }
+
+    // ---- --force-overwrite: accepted forms ----
+
+    private const string InvalidForceOverwriteMessageFormat =
+        "The --force-overwrite option requires 'true' or 'false', but got '{0}'.";
+
+    private const string DuplicateForceOverwriteMessage =
+        "The --force-overwrite option was specified more than once.";
+
+    private static ScaffoldCommand ShouldSucceedWithScaffold(Result<CliCommand> result)
+    {
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? $"{result.Error.Code}: {result.Error.Message}" : string.Empty);
+        return result.Value.Should().BeOfType<ScaffoldCommand>().Subject;
+    }
+
+    [Theory]
+    [MemberData(nameof(ValidInvocations))]
+    public void Parse_defaults_force_overwrite_to_false_when_the_flag_is_omitted(
+        string[] args, ProjectType expectedType, string expectedRepo)
+    {
+        var command = ShouldSucceedWithScaffold(Parse(args));
+
+        command.Request.ProjectType.Should().BeSameAs(expectedType);
+        command.Request.RepositoryName.Value.Should().Be(expectedRepo);
+        command.Request.ForceOverwrite.Should().BeFalse();
+    }
+
+    public static TheoryData<string[], bool> ForceOverwriteInvocations => new()
+    {
+        // Bare flag at the end of the arguments.
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite"], false },
+        { ["--type=webApp", "--repo=demo", "--force-overwrite"], false },
+
+        // Bare flag followed by another flag: the following token is not consumed as a value.
+        { ["--force-overwrite", "--type", "webApp", "--repo", "demo"], false },
+        { ["--type", "webApp", "--force-overwrite", "--repo", "demo"], false },
+        { ["--force-overwrite", "--type=webApp", "--repo=demo"], false },
+        { ["--type=webApp", "--force-overwrite", "--repo=demo"], false },
+        { ["--force-overwrite", "--repo", "demo", "--type", "webApp"], false },
+        { ["--force-overwrite", "--repo=demo", "--type=webApp"], false },
+
+        // Empty equals form.
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite="], false },
+        { ["--force-overwrite=", "--type", "webApp", "--repo", "demo"], false },
+
+        // Space form, case-insensitive values, in every position.
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite", "true"], true },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite", "TRUE"], true },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite", "True"], true },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite", "TrUe"], true },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite", "false"], false },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite", "FALSE"], false },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite", "False"], false },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite", "FaLsE"], false },
+        { ["--force-overwrite", "true", "--type", "webApp", "--repo", "demo"], true },
+        { ["--type", "webApp", "--force-overwrite", "true", "--repo", "demo"], true },
+        { ["--force-overwrite", "false", "--type=webApp", "--repo=demo"], false },
+
+        // Equals form, case-insensitive values, in every position.
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite=true"], true },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite=TRUE"], true },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite=True"], true },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite=TrUe"], true },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite=false"], false },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite=FALSE"], false },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite=False"], false },
+        { ["--type", "webApp", "--repo", "demo", "--force-overwrite=FaLsE"], false },
+        { ["--force-overwrite=true", "--type=webApp", "--repo=demo"], true },
+        { ["--type=webApp", "--force-overwrite=true", "--repo", "demo"], true },
+    };
+
+    [Theory]
+    [MemberData(nameof(ForceOverwriteInvocations))]
+    public void Parse_resolves_force_overwrite_onto_the_scaffold_request(string[] args, bool expectedForceOverwrite)
+    {
+        var command = ShouldSucceedWithScaffold(Parse(args));
+
+        command.Request.ProjectType.Should().BeSameAs(ProjectType.WebApp);
+        command.Request.RepositoryName.Value.Should().Be("demo");
+        command.Request.WorkingDirectory.Should().Be(WorkingDirectory);
+        command.Request.ForceOverwrite.Should().Be(expectedForceOverwrite);
+        _environment.Received(1).GetCurrentDirectory();
+    }
+
+    [Fact]
+    public void Parse_passes_the_resolved_force_overwrite_value_to_the_domain_request()
+    {
+        var command = ShouldSucceedWithScaffold(Parse("--type", "api", "--repo", "svc", "--force-overwrite", "true"));
+
+        command.Request.Should().BeEquivalentTo(
+            ScaffoldRequest.Create(ProjectType.Api, RepositoryName.Create("svc").Value, WorkingDirectory, forceOverwrite: true).Value);
+    }
+
+    [Fact]
+    public void Bare_force_overwrite_does_not_consume_a_following_unknown_flag()
+    {
+        var result = Parse("--type", "api", "--repo", "svc", "--force-overwrite", "--unknown");
+
+        ShouldFail(result, CliErrorCodes.UnknownArgument, "'--unknown'");
+        result.Error.Message.Should().Be("Unknown argument '--unknown'.");
+        _environment.DidNotReceive().GetCurrentDirectory();
+    }
+
+    [Fact]
+    public void Bare_force_overwrite_does_not_consume_a_following_single_dash_token()
+    {
+        var result = Parse("--type", "api", "--repo", "svc", "--force-overwrite", "-1");
+
+        ShouldFail(result, CliErrorCodes.UnknownArgument, "'-1'");
+        result.Error.Message.Should().Be("Unknown argument '-1'.");
+    }
+
+    [Fact]
+    public void Bare_force_overwrite_before_a_trailing_type_flag_leaves_the_type_flag_to_report_its_missing_value()
+    {
+        var result = Parse("--repo", "svc", "--force-overwrite", "--type");
+
+        ShouldFail(result, CliErrorCodes.MissingOptionValue, "--type");
+        result.Error.Message.Should().Be("The --type option requires a value.");
+    }
+
+    [Fact]
+    public void Space_form_type_still_takes_a_following_force_overwrite_token_as_its_value()
+    {
+        // "--force-overwrite" is consumed as the --type value and then rejected by Domain validation.
+        var result = Parse("--type", "--force-overwrite", "--repo", "x");
+
+        ShouldFail(result, "ProjectType.Unsupported", "'--force-overwrite'");
+        result.Error.Should().Be(ProjectType.Parse("--force-overwrite").Error);
+    }
+
+    [Fact]
+    public void Space_form_repo_still_takes_a_following_force_overwrite_token_as_its_value()
+    {
+        var result = Parse("--type", "api", "--repo", "--force-overwrite");
+
+        ShouldFail(result, "RepositoryName.LeadingHyphen", "'--force-overwrite'");
+        result.Error.Should().Be(RepositoryName.Create("--force-overwrite").Error);
+    }
+
+    // ---- --force-overwrite: invalid values ----
+
+    public static TheoryData<string[], string> InvalidForceOverwriteValues => new()
+    {
+        // Space form.
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "yes"], "yes" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "no"], "no" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "1"], "1" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "0"], "0" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "123"], "123" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "invalid"], "invalid" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", " "], " " },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", ""], "" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "true=false"], "true=false" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", " true"], " true" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "truex"], "truex" },
+        { ["--force-overwrite", "yes", "--type", "api", "--repo", "svc"], "yes" },
+        { ["--force-overwrite", "", "--type", "api", "--repo", "svc"], "" },
+
+        // Equals form.
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=yes"], "yes" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=no"], "no" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=1"], "1" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=0"], "0" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=123"], "123" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=invalid"], "invalid" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite= "], " " },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=true=false"], "true=false" },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=-1"], "-1" },
+        { ["--force-overwrite=invalid", "--type", "api", "--repo", "svc"], "invalid" },
+
+        // CLI errors precede Domain validation, so invalid --type/--repo values do not mask the invalid flag value.
+        { ["--type", "nope", "--repo", "../x", "--force-overwrite", "maybe"], "maybe" },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidForceOverwriteValues))]
+    public void Parse_fails_with_invalid_option_value_for_unsupported_force_overwrite_values(string[] args, string value)
+    {
+        var result = Parse(args);
+
+        ShouldFail(result, CliErrorCodes.InvalidOptionValue, "--force-overwrite", "'true'", "'false'", $"'{value}'");
+        result.Error.Message.Should().Be(string.Format(
+            System.Globalization.CultureInfo.InvariantCulture, InvalidForceOverwriteMessageFormat, value));
+        _environment.DidNotReceive().GetCurrentDirectory();
+    }
+
+    [Fact]
+    public void Invalid_option_value_code_matches_the_specification()
+    {
+        Parse("--type", "api", "--repo", "svc", "--force-overwrite", "yes")
+            .Error.Code.Should().Be("Cli.InvalidOptionValue");
+    }
+
+    // ---- --force-overwrite: wrong casing ----
+
+    [Theory]
+    [InlineData("--Force-Overwrite")]
+    [InlineData("--FORCE-OVERWRITE")]
+    [InlineData("--force-Overwrite")]
+    [InlineData("--Force-Overwrite=true")]
+    [InlineData("--FORCE-OVERWRITE=true")]
+    [InlineData("--Force-Overwrite=")]
+    [InlineData("--forceoverwrite")]
+    [InlineData("--force_overwrite=true")]
+    [InlineData("-force-overwrite")]
+    public void Parse_fails_with_unknown_argument_for_wrong_cased_or_misspelled_force_overwrite(string token)
+    {
+        var result = Parse("--type", "api", "--repo", "svc", token);
+
+        ShouldFail(result, CliErrorCodes.UnknownArgument, $"'{token}'");
+        result.Error.Message.Should().Be($"Unknown argument '{token}'.");
+        _environment.DidNotReceive().GetCurrentDirectory();
+    }
+
+    // ---- --force-overwrite: duplicates ----
+
+    public static TheoryData<string[]> DuplicateForceOverwriteInvocations => new()
+    {
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "--force-overwrite"] },
+        { ["--force-overwrite", "--force-overwrite", "--type", "api", "--repo", "svc"] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "true", "--force-overwrite", "false"] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "true", "--force-overwrite", "true"] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=", "--force-overwrite=true"] },
+        { ["--force-overwrite=true", "--type", "api", "--repo", "svc", "--force-overwrite"] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=true", "--force-overwrite=false"] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "--force-overwrite=true"] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=false", "--force-overwrite", "true"] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "false", "--force-overwrite="] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite=", "--force-overwrite="] },
+        { ["--force-overwrite", "--type", "api", "--force-overwrite", "--repo", "svc"] },
+        { ["--type", "api", "--repo", "svc", "--force-overwrite", "--force-overwrite", "--force-overwrite"] },
+    };
+
+    [Theory]
+    [MemberData(nameof(DuplicateForceOverwriteInvocations))]
+    public void Parse_fails_with_duplicate_option_when_force_overwrite_is_repeated_in_any_form(string[] args)
+    {
+        var result = Parse(args);
+
+        ShouldFail(result, CliErrorCodes.DuplicateOption, "--force-overwrite");
+        result.Error.Message.Should().Be(DuplicateForceOverwriteMessage);
+        _environment.DidNotReceive().GetCurrentDirectory();
+    }
+
+    // ---- --force-overwrite: help & version precedence ----
+
+    [Theory]
+    [InlineData("--type", "api", "--repo", "svc", "--force-overwrite", "invalid", "--help")]
+    [InlineData("--force-overwrite=yes", "-h")]
+    [InlineData("--force-overwrite", "--force-overwrite", "--help")]
+    [InlineData("-h", "--force-overwrite=1", "--force-overwrite=0")]
+    [InlineData("--Force-Overwrite", "--help")]
+    [InlineData("--force-overwrite", "invalid", "--version", "--help")]
+    public void Help_takes_precedence_over_invalid_or_duplicate_force_overwrite(params string[] args)
+    {
+        var result = Parse(args);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().BeOfType<HelpCommand>();
+        _environment.DidNotReceive().GetCurrentDirectory();
+    }
+
+    [Theory]
+    [InlineData("--type", "api", "--repo", "svc", "--force-overwrite", "invalid", "--version")]
+    [InlineData("--force-overwrite=yes", "-v")]
+    [InlineData("--force-overwrite", "true", "--force-overwrite", "false", "--version")]
+    [InlineData("-v", "--force-overwrite=", "--force-overwrite")]
+    [InlineData("--FORCE-OVERWRITE=true", "-v")]
+    public void Version_takes_precedence_over_invalid_or_duplicate_force_overwrite(params string[] args)
+    {
+        var result = Parse(args);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().BeOfType<VersionCommand>();
+        _environment.DidNotReceive().GetCurrentDirectory();
+    }
+
+    // ---- --force-overwrite: required options still enforced ----
+
+    [Theory]
+    [InlineData("--force-overwrite")]
+    [InlineData("--force-overwrite", "true")]
+    [InlineData("--force-overwrite", "false")]
+    [InlineData("--force-overwrite=true")]
+    [InlineData("--force-overwrite=")]
+    [InlineData("--force-overwrite", "--repo", "svc")]
+    [InlineData("--repo=svc", "--force-overwrite=true")]
+    public void Parse_fails_with_missing_type_when_force_overwrite_is_supplied_without_type(params string[] args)
+    {
+        var result = Parse(args);
+
+        ShouldFail(result, CliErrorCodes.MissingRequiredOption, "--type");
+        result.Error.Message.Should().Be("The --type option is required.");
+        _environment.DidNotReceive().GetCurrentDirectory();
+    }
+
+    [Theory]
+    [InlineData("--type", "api", "--force-overwrite")]
+    [InlineData("--type=api", "--force-overwrite", "true")]
+    [InlineData("--force-overwrite=false", "--type", "api")]
+    public void Parse_fails_with_missing_repo_when_force_overwrite_is_supplied_without_repo(params string[] args)
+    {
+        var result = Parse(args);
+
+        ShouldFail(result, CliErrorCodes.MissingRequiredOption, "--repo");
+        result.Error.Message.Should().Be("The --repo option is required.");
+        _environment.DidNotReceive().GetCurrentDirectory();
+    }
 }

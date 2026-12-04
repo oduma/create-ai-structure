@@ -56,13 +56,20 @@ namespace CreateAiStructure.Infrastructure.Templates;
 /// decisions, write-failure mapping) are enforced here.
 /// </para>
 /// <para>
-/// Known limitation: OS-level symlink/junction reparse-point rejection (Phase 6 Note D1) and atomic
-/// <c>FileMode.CreateNew</c> time-of-check/time-of-use write hardening (Note D2) are NOT yet implemented by this class
-/// or by the current <see cref="IFileSystem"/> implementation (<c>SystemFileSystem</c>), which uses plain
-/// existence checks and <c>File.WriteAllTextAsync</c>, both of which follow links. <see cref="IFileSystem.FileExists"/>
-/// probes do not distinguish a symlink from a regular file, so in overwrite mode a manifest path that is a symlink
-/// would be written through to its link target. This is tracked in issue #81, which must be resolved before the
-/// <c>--force-overwrite</c> flag is exposed (#76).
+/// Reparse-point protection (issue #81, Epic #76): in all three modes, immediately after a destination is resolved and
+/// before any existence probe, read or render, the destination and then each ancestor strictly beneath the target
+/// root (nearest first) are probed with <see cref="IFileSystem.IsReparsePoint"/>. A symlink or junction at any of
+/// those paths fails with <see cref="ReparsePointNotAllowed"/> naming the offending path and template path, before any
+/// directory is created or any file is written; an existing destination that is a reparse point is therefore rejected
+/// rather than skipped or overwritten. The target root itself and the paths above it are never probed. Probe failures
+/// map to <c>TemplateMaterializer.FileSystemAccessFailed</c>.
+/// </para>
+/// <para>
+/// Safe write mode (issue #81): every missing destination is written with <c>overwrite: false</c>, so the
+/// <see cref="IFileSystem"/> implementation creates it exclusively (<c>FileMode.CreateNew</c>) and a file or link that
+/// appears between the pre-flight check and the write fails the write instead of being followed. Only a destination
+/// that already existed during the pre-flight phase of force-overwrite mode is written with <c>overwrite: true</c>,
+/// for which the <see cref="IFileSystem"/> implementation refuses to write through a reparse point.
 /// </para>
 /// </remarks>
 public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTemplateMaterializer
@@ -75,6 +82,12 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
     private const string TargetPathIsDirectoryCode = "TemplateMaterializer.TargetPathIsDirectory";
     private const string AncestorPathIsFileCode = "TemplateMaterializer.AncestorPathIsFile";
     private const string FileSystemAccessFailedCode = "TemplateMaterializer.FileSystemAccessFailed";
+
+    /// <summary>
+    /// The error code returned when a destination, or an ancestor of it strictly beneath the target root, is a reparse
+    /// point (symlink or junction).
+    /// </summary>
+    public const string ReparsePointNotAllowed = "TemplateMaterializer.ReparsePointNotAllowed";
 
     /// <summary>
     /// The exception types <see cref="Path.GetFullPath(string)"/> raises for a target directory it cannot normalize.
@@ -178,7 +191,7 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
         // Phase A: validate, read and render every file in memory. No directory is created and nothing is written.
         // Destinations are compared case-insensitively on every OS so that two paths differing only by case can never
         // both be written (they would collide on case-insensitive filesystems).
-        var pendingWrites = new List<(string Destination, string Content)>(relativePaths.Count);
+        var pendingWrites = new List<PendingWrite>(relativePaths.Count);
         var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var relativePath in relativePaths)
         {
@@ -188,6 +201,12 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
             if (destination.IsFailure)
             {
                 return Result<IReadOnlyList<string>>.Failure(destination.Error);
+            }
+
+            var noReparsePoint = EnsureNoReparsePoint(root.Value, destination.Value, relativePath);
+            if (noReparsePoint.IsFailure)
+            {
+                return Result<IReadOnlyList<string>>.Failure(noReparsePoint.Error);
             }
 
             if (_fileSystem.FileExists(destination.Value))
@@ -203,7 +222,7 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
                 return Result<IReadOnlyList<string>>.Failure(content.Error);
             }
 
-            pendingWrites.Add((destination.Value, _renderer.Render(content.Value, context)));
+            pendingWrites.Add(new PendingWrite(destination.Value, _renderer.Render(content.Value, context), Overwrite: false));
         }
 
         // Phase B: create parent directories and write the rendered files in order.
@@ -291,7 +310,7 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
         // Phase A: validate every path, skip (or, when forcing, queue for overwrite) existing destinations, and read and
         // render every file to be written in memory. No directory is created and nothing is written or overwritten.
         // Duplicates are rejected before the existence probe.
-        var pendingWrites = new List<(string Destination, string Content)>(relativePaths.Count);
+        var pendingWrites = new List<PendingWrite>(relativePaths.Count);
         var skippedPaths = new List<string>();
         var overwrittenPaths = new List<string>();
         var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -303,6 +322,12 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
             if (destination.IsFailure)
             {
                 return Result<TemplateMaterializationResult>.Failure(destination.Error);
+            }
+
+            var noReparsePoint = EnsureNoReparsePoint(root.Value, destination.Value, relativePath);
+            if (noReparsePoint.IsFailure)
+            {
+                return Result<TemplateMaterializationResult>.Failure(noReparsePoint.Error);
             }
 
             var exists = Probe(_fileSystem.FileExists, destination.Value);
@@ -319,8 +344,8 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
                     continue;
                 }
 
-                // The destination already exists as a file (per IFileSystem.FileExists, which may be a symlink; see
-                // #81), so no directory or ancestor probe is needed before overwriting it.
+                // The destination already exists as a file (per IFileSystem.FileExists) and was verified above not to
+                // be a reparse point, so no directory or ancestor probe is needed before overwriting it.
                 overwrittenPaths.Add(destination.Value);
             }
             else
@@ -338,7 +363,7 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
                 return Result<TemplateMaterializationResult>.Failure(content.Error);
             }
 
-            pendingWrites.Add((destination.Value, _renderer.Render(content.Value, context)));
+            pendingWrites.Add(new PendingWrite(destination.Value, _renderer.Render(content.Value, context), exists.Value));
         }
 
         var skipped = Array.AsReadOnly(skippedPaths.ToArray());
@@ -401,6 +426,33 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
     }
 
     /// <summary>
+    /// Verifies that neither <paramref name="destination"/> nor any ancestor strictly beneath
+    /// <paramref name="normalizedRoot"/> is a reparse point, probing the destination and then the nearest ancestor
+    /// first, failing with <see cref="ReparsePointNotAllowed"/>. The root and the paths above it are never probed. Probe
+    /// failures map to <c>TemplateMaterializer.FileSystemAccessFailed</c>.
+    /// </summary>
+    private Result EnsureNoReparsePoint(string normalizedRoot, string destination, string relativePath)
+    {
+        foreach (var path in AncestorsBeneathRoot(normalizedRoot, destination).Prepend(destination))
+        {
+            var isReparsePoint = Probe(_fileSystem.IsReparsePoint, path);
+            if (isReparsePoint.IsFailure)
+            {
+                return Result.Failure(isReparsePoint.Error);
+            }
+
+            if (isReparsePoint.Value)
+            {
+                return Result.Failure(new DomainError(
+                    ReparsePointNotAllowed,
+                    $"Path '{path}' for '{relativePath}' is a reparse point (symlink or junction); refusing to follow it."));
+            }
+        }
+
+        return Result.Success();
+    }
+
+    /// <summary>
     /// Verifies that a missing <paramref name="destination"/> can be created: it must not be an existing directory
     /// (<c>TemplateMaterializer.TargetPathIsDirectory</c>) and no ancestor strictly beneath
     /// <paramref name="normalizedRoot"/> may be an existing file (<c>TemplateMaterializer.AncestorPathIsFile</c>),
@@ -421,9 +473,7 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
                 $"Target path '{destination}' for '{relativePath}' is an existing directory."));
         }
 
-        for (var ancestor = Path.GetDirectoryName(destination)!;
-             TemplatePathGuard.IsContained(normalizedRoot, ancestor);
-             ancestor = Path.GetDirectoryName(ancestor)!)
+        foreach (var ancestor in AncestorsBeneathRoot(normalizedRoot, destination))
         {
             var ancestorIsFile = Probe(_fileSystem.FileExists, ancestor);
             if (ancestorIsFile.IsFailure)
@@ -440,6 +490,20 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
         }
 
         return Result.Success();
+    }
+
+    /// <summary>
+    /// Yields the ancestors of <paramref name="destination"/> strictly beneath <paramref name="normalizedRoot"/>,
+    /// nearest first. The root itself and the paths above it are never yielded.
+    /// </summary>
+    private static IEnumerable<string> AncestorsBeneathRoot(string normalizedRoot, string destination)
+    {
+        for (var ancestor = Path.GetDirectoryName(destination)!;
+             TemplatePathGuard.IsContained(normalizedRoot, ancestor);
+             ancestor = Path.GetDirectoryName(ancestor)!)
+        {
+            yield return ancestor;
+        }
     }
 
     /// <summary>
@@ -464,12 +528,13 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
     }
 
     /// <summary>
-    /// Creates each parent directory and writes each rendered file in order, mapping <see cref="IOException"/> and
+    /// Creates each parent directory and writes each rendered file in order (exclusively unless
+    /// <see cref="PendingWrite.Overwrite"/> is set), mapping <see cref="IOException"/> and
     /// <see cref="UnauthorizedAccessException"/> to <c>TemplateMaterializer.WriteFailed</c> and stopping at the first
     /// failure without rollback. Cancellation always propagates.
     /// </summary>
     private async Task<Result<string[]>> WritePendingAsync(
-        List<(string Destination, string Content)> pendingWrites,
+        List<PendingWrite> pendingWrites,
         CancellationToken cancellationToken)
     {
         var writtenPaths = new string[pendingWrites.Count];
@@ -481,7 +546,8 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
             try
             {
                 _fileSystem.CreateDirectory(Path.GetDirectoryName(pending.Destination)!);
-                await _fileSystem.WriteAllTextUtf8NoBomAsync(pending.Destination, pending.Content, cancellationToken);
+                await _fileSystem.WriteAllTextUtf8NoBomAsync(
+                    pending.Destination, pending.Content, pending.Overwrite, cancellationToken);
             }
             catch (IOException ex)
             {
@@ -509,4 +575,13 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
 
     private static Result<T> Fail<T>(string code, string message) =>
         Result<T>.Failure(new DomainError(code, message));
+
+    /// <summary>A rendered file queued by the pre-flight phase for the write phase.</summary>
+    /// <param name="Destination">The normalized full destination path.</param>
+    /// <param name="Content">The rendered content.</param>
+    /// <param name="Overwrite">
+    /// Whether the destination existed during the pre-flight phase and may be overwritten; otherwise it is created
+    /// exclusively.
+    /// </param>
+    private readonly record struct PendingWrite(string Destination, string Content, bool Overwrite);
 }

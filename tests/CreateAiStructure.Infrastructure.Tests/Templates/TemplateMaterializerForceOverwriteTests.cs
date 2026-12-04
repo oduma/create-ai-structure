@@ -149,7 +149,7 @@ public class TemplateMaterializerForceOverwriteTests
         using var cts = new CancellationTokenSource();
         _fileSystem.FileExists(DestinationOf(ClaudeTemplatePath)).Returns(true);
         _fileSystem.FileExists(DestinationOf(AgentsTemplatePath)).Returns(true);
-        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), true, Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 cts.Cancel();
@@ -168,7 +168,7 @@ public class TemplateMaterializerForceOverwriteTests
     public async Task MaterializeMissingAsync_with_force_overwrite_propagates_a_cancelled_overwrite_task_instead_of_mapping_it_to_WriteFailed()
     {
         _fileSystem.FileExists(DestinationOf(ClaudeTemplatePath)).Returns(true);
-        _fileSystem.WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(DestinationOf(ClaudeTemplatePath), Arg.Any<string>(), true, Arg.Any<CancellationToken>())
             .Returns(Task.FromCanceled(new CancellationToken(canceled: true)));
 
         var act = () => CreateSut().MaterializeMissingAsync(
@@ -190,8 +190,11 @@ public class TemplateMaterializerForceOverwriteTests
 
         result.IsSuccess.Should().BeTrue();
         await _provider.Received(manifest.Files.Count).ReadTemplateAsync(Arg.Any<string>(), cts.Token);
-        await _fileSystem.Received(manifest.Files.Count)
-            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), cts.Token);
+        await _fileSystem.Received(1)
+            .WriteAllTextUtf8NoBomAsync(DestinationOf(manifest.Files[0]), Arg.Any<string>(), true, cts.Token);
+        await _fileSystem.Received(manifest.Files.Count - 1)
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), false, cts.Token);
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     // ---------------------------------------------------------------- target directory validation
@@ -466,6 +469,7 @@ public class TemplateMaterializerForceOverwriteTests
         result.Value.OverwrittenFiles.Should().Equal(DestinationOf(ClaudeTemplatePath), DestinationOf(AgentTemplatePath));
         result.Value.SkippedFiles.Should().BeEmpty();
 
+        var preExisting = new HashSet<string> { ClaudeTemplatePath, AgentTemplatePath };
         Received.InOrder(() =>
         {
             foreach (var path in paths)
@@ -476,9 +480,12 @@ public class TemplateMaterializerForceOverwriteTests
             foreach (var path in paths)
             {
                 _fileSystem.CreateDirectory(ParentOf(path));
-                _ = _fileSystem.WriteAllTextUtf8NoBomAsync(DestinationOf(path), Arg.Any<string>(), Arg.Any<CancellationToken>());
+                _ = _fileSystem.WriteAllTextUtf8NoBomAsync(
+                    DestinationOf(path), Arg.Any<string>(), preExisting.Contains(path), Arg.Any<CancellationToken>());
             }
         });
+
+        AssertLegacyWriteOverloadNeverReceived();
 
         foreach (var path in paths)
         {
@@ -508,6 +515,13 @@ public class TemplateMaterializerForceOverwriteTests
         result.Value.SkippedFiles.Should().BeEmpty();
         Writes().Select(write => write.Path).Should().Equal(manifest.Files.Select(DestinationOf));
         await _provider.ReceivedWithAnyArgs(manifest.Files.Count).ReadTemplateAsync(default!, default);
+        foreach (var file in manifest.Files)
+        {
+            await _fileSystem.Received(1).WriteAllTextUtf8NoBomAsync(
+                DestinationOf(file), Arg.Any<string>(), existing.Contains(file), Arg.Any<CancellationToken>());
+        }
+
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     [Fact]
@@ -523,6 +537,11 @@ public class TemplateMaterializerForceOverwriteTests
         result.Value.OverwrittenFiles.Should().BeEmpty();
         result.Value.SkippedFiles.Should().BeEmpty();
         Writes().Should().Equal(manifest.Files.Select(file => (DestinationOf(file), $"rendered:raw:{file}")));
+        await _fileSystem.Received(manifest.Files.Count)
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), false, Arg.Any<CancellationToken>());
+        await _fileSystem.DidNotReceive()
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), true, Arg.Any<CancellationToken>());
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     [Fact]
@@ -594,9 +613,19 @@ public class TemplateMaterializerForceOverwriteTests
             await _provider.DidNotReceive().ReadTemplateAsync(file, Arg.Any<CancellationToken>());
             _renderer.DidNotReceive().Render($"raw:{file}", Arg.Any<TemplateRenderContext>());
             await _fileSystem.DidNotReceive()
-                .WriteAllTextUtf8NoBomAsync(DestinationOf(file), Arg.Any<string>(), Arg.Any<CancellationToken>());
+                .WriteAllTextUtf8NoBomAsync(DestinationOf(file), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
             _fileSystem.DidNotReceive().DirectoryExists(DestinationOf(file));
         }
+
+        foreach (var file in missing)
+        {
+            await _fileSystem.Received(1)
+                .WriteAllTextUtf8NoBomAsync(DestinationOf(file), Arg.Any<string>(), false, Arg.Any<CancellationToken>());
+        }
+
+        await _fileSystem.DidNotReceive()
+            .WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), true, Arg.Any<CancellationToken>());
+        AssertLegacyWriteOverloadNeverReceived();
     }
 
     [Theory]
@@ -689,7 +718,7 @@ public class TemplateMaterializerForceOverwriteTests
         string kind)
     {
         var failingDestination = DestinationOf("b/two.md");
-        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), true, Arg.Any<CancellationToken>())
             .Returns<Task>(_ => throw CreateException(kind, "sync overwrite refused"));
 
         var result = await OverwriteThreeExistingFilesAsync();
@@ -705,7 +734,7 @@ public class TemplateMaterializerForceOverwriteTests
         string kind)
     {
         var failingDestination = DestinationOf("b/two.md");
-        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _fileSystem.WriteAllTextUtf8NoBomAsync(failingDestination, Arg.Any<string>(), true, Arg.Any<CancellationToken>())
             .Returns(Task.FromException(CreateException(kind, "async overwrite refused")));
 
         var result = await OverwriteThreeExistingFilesAsync();
@@ -842,8 +871,13 @@ public class TemplateMaterializerForceOverwriteTests
     private void AssertNoWritesOrDirectories()
     {
         _fileSystem.DidNotReceiveWithAnyArgs().CreateDirectory(default!);
-        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default);
+        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default(bool), default);
+        AssertLegacyWriteOverloadNeverReceived();
     }
+
+    /// <summary>The 3-argument overload overwrites by default and follows no CreateNew contract, so it must never be used.</summary>
+    private void AssertLegacyWriteOverloadNeverReceived() =>
+        _ = _fileSystem.DidNotReceiveWithAnyArgs().WriteAllTextUtf8NoBomAsync(default!, default!, default(CancellationToken));
 
     private void AssertNoPortCalls()
     {
