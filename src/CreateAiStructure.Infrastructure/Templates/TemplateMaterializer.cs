@@ -38,8 +38,8 @@ namespace CreateAiStructure.Infrastructure.Templates;
 /// <c>TemplateMaterializer.InvalidTargetDirectory</c>. Before reading a missing file they reject a destination that is
 /// an existing directory (<c>TemplateMaterializer.TargetPathIsDirectory</c>) and a destination whose ancestor beneath
 /// the target root is an existing file (<c>TemplateMaterializer.AncestorPathIsFile</c>, nearest ancestor first); an
-/// existing destination is a regular file and needs neither probe. They map an <see cref="IOException"/> or
-/// <see cref="UnauthorizedAccessException"/> thrown by any existence probe to
+/// existing destination is an existing file (per IFileSystem.FileExists) and needs neither probe. They map an
+/// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> thrown by any existence probe to
 /// <c>TemplateMaterializer.FileSystemAccessFailed</c> naming the inspected path.
 /// </para>
 /// <para>
@@ -53,9 +53,16 @@ namespace CreateAiStructure.Infrastructure.Templates;
 /// Frozen <see cref="IFileSystem"/> boundary: all filesystem access goes through <see cref="IFileSystem"/>; this class
 /// makes no direct <c>System.IO.File</c> or <c>System.IO.Directory</c> calls. Path-string guarantees (normalization,
 /// containment, duplicate detection) and <see cref="IFileSystem"/>-level guarantees (existence probes, skip/refuse
-/// decisions, write-failure mapping) are enforced here. OS-level symlink/junction reparse-point rejection (Phase 6
-/// Note D1) and atomic <c>FileMode.CreateNew</c> time-of-check/time-of-use hardening (Note D2) are owned by the
-/// <see cref="IFileSystem"/> implementation (<c>SystemFileSystem</c>).
+/// decisions, write-failure mapping) are enforced here.
+/// </para>
+/// <para>
+/// Known limitation: OS-level symlink/junction reparse-point rejection (Phase 6 Note D1) and atomic
+/// <c>FileMode.CreateNew</c> time-of-check/time-of-use write hardening (Note D2) are NOT yet implemented by this class
+/// or by the current <see cref="IFileSystem"/> implementation (<c>SystemFileSystem</c>), which uses plain
+/// existence checks and <c>File.WriteAllTextAsync</c>, both of which follow links. <see cref="IFileSystem.FileExists"/>
+/// probes do not distinguish a symlink from a regular file, so in overwrite mode a manifest path that is a symlink
+/// would be written through to its link target. This is tracked in issue #81, which must be resolved before the
+/// <c>--force-overwrite</c> flag is exposed (#76).
 /// </para>
 /// </remarks>
 public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTemplateMaterializer
@@ -312,7 +319,8 @@ public sealed class TemplateMaterializer : ITemplateMaterializer, IIncrementalTe
                     continue;
                 }
 
-                // An existing regular file: no directory or ancestor probe is needed before overwriting it.
+                // The destination already exists as a file (per IFileSystem.FileExists, which may be a symlink; see
+                // #81), so no directory or ancestor probe is needed before overwriting it.
                 overwrittenPaths.Add(destination.Value);
             }
             else
