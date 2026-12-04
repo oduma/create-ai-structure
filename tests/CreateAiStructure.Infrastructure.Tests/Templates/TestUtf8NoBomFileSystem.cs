@@ -23,6 +23,31 @@ internal sealed class TestUtf8NoBomFileSystem : IFileSystem
 
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
 
+    public bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
     public Task WriteAllTextUtf8NoBomAsync(string path, string content, CancellationToken cancellationToken = default) =>
-        File.WriteAllTextAsync(path, content, Utf8NoBom, cancellationToken);
+        WriteAllTextUtf8NoBomAsync(path, content, overwrite: true, cancellationToken);
+
+    public async Task WriteAllTextUtf8NoBomAsync(string path, string content, bool overwrite, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsReparsePoint(path))
+        {
+            throw new IOException($"Refusing to write to reparse point '{path}'.");
+        }
+
+        await using var stream = new FileStream(
+            path, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true);
+        await stream.WriteAsync(Utf8NoBom.GetBytes(content), cancellationToken);
+    }
 }

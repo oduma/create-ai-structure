@@ -68,6 +68,54 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void File_system_IsReparsePoint_is_mockable()
+    {
+        var fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.IsReparsePoint(@"C:\work\junction").Returns(true);
+        fileSystem.IsReparsePoint(@"C:\work\regular").Returns(false);
+
+        fileSystem.IsReparsePoint(@"C:\work\junction").Should().BeTrue();
+        fileSystem.IsReparsePoint(@"C:\work\regular").Should().BeFalse();
+
+        fileSystem.Received(1).IsReparsePoint(@"C:\work\junction");
+        fileSystem.Received(1).IsReparsePoint(@"C:\work\regular");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task File_system_overwrite_write_overload_is_mockable(bool overwrite)
+    {
+        var fileSystem = Substitute.For<IFileSystem>();
+        using var cancellation = new CancellationTokenSource();
+        fileSystem.WriteAllTextUtf8NoBomAsync(@"C:\work\a.md", "content", overwrite, cancellation.Token)
+            .Returns(Task.CompletedTask);
+        fileSystem.WriteAllTextUtf8NoBomAsync(@"C:\work\b.md", "content", overwrite)
+            .Returns(Task.CompletedTask);
+
+        await fileSystem.WriteAllTextUtf8NoBomAsync(@"C:\work\a.md", "content", overwrite, cancellation.Token);
+        await fileSystem.WriteAllTextUtf8NoBomAsync(@"C:\work\b.md", "content", overwrite);
+
+        _ = fileSystem.Received(1).WriteAllTextUtf8NoBomAsync(@"C:\work\a.md", "content", overwrite, cancellation.Token);
+        _ = fileSystem.Received(1).WriteAllTextUtf8NoBomAsync(@"C:\work\b.md", "content", overwrite);
+        _ = fileSystem.DidNotReceive().WriteAllTextUtf8NoBomAsync(@"C:\work\a.md", "content", !overwrite, Arg.Any<CancellationToken>());
+        _ = fileSystem.DidNotReceive().WriteAllTextUtf8NoBomAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task File_system_overwrite_write_overload_propagates_configured_failure()
+    {
+        var fileSystem = Substitute.For<IFileSystem>();
+        var failure = new IOException("Refusing to write to reparse point.");
+        fileSystem.WriteAllTextUtf8NoBomAsync(@"C:\work\junction", "content", false)
+            .Returns(Task.FromException(failure));
+
+        var act = () => fileSystem.WriteAllTextUtf8NoBomAsync(@"C:\work\junction", "content", false);
+
+        (await act.Should().ThrowExactlyAsync<IOException>()).Which.Should().BeSameAs(failure);
+    }
+
+    [Fact]
     public void File_system_HasEntries_is_mockable()
     {
         var fileSystem = Substitute.For<IFileSystem>();
