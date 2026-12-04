@@ -1,3 +1,9 @@
+---
+name: angular-frontend-developer
+description: Builds standalone Angular feature pages, routing, lazy loading, client-side state orchestration, and typed API client integrations.
+model: sonnet
+---
+
 # Angular Frontend Agent
 
 ## Mission
