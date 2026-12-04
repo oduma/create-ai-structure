@@ -190,6 +190,96 @@ public sealed class StandalonePublishTests : IClassFixture<StandalonePublishFixt
         AssertUnchanged(repositoryDirectory, seeded);
     }
 
+    [WindowsOnlyFact]
+    public async Task Help_documents_the_force_overwrite_option()
+    {
+        var result = await RunExecutableAsync(["--help"]);
+
+        result.ExitCode.Should().Be(CliExitCodes.Success, "{0}", result.Describe());
+        result.StandardOutput.Should().Contain("--force-overwrite");
+        result.StandardError.Should().BeEmpty();
+    }
+
+    [WindowsOnlyFact]
+    public async Task Invalid_force_overwrite_value_is_a_usage_error()
+    {
+        var result = await RunExecutableAsync(["--type", "webApp", "--repo", "demo", "--force-overwrite", "invalid"]);
+
+        result.ExitCode.Should().Be(CliExitCodes.UsageError, "{0}", result.Describe());
+        result.StandardError.Should().Contain("Cli.InvalidOptionValue", "{0}", result.Describe());
+    }
+
+    [WindowsOnlyFact]
+    public async Task Existing_local_repository_with_force_overwrite_true_overwrites_the_customized_template()
+    {
+        using var sandbox = new StubToolSandbox();
+        var repositoryDirectory = SeedExistingLocalRepository(sandbox);
+        var seeded = Snapshot(repositoryDirectory);
+
+        var result = await RunScaffoldAsync(sandbox, "--force-overwrite", "true");
+
+        result.ExitCode.Should().Be(CliExitCodes.Success, "{0}", result.Describe());
+        result.StandardError.Should().BeEmpty();
+        StandardOutputLines(result).Should().Equal(
+            [
+                $"Reused existing local repository at {repositoryDirectory} (synced with origin/main)",
+                "Materialized 24 files (1 overwritten).",
+                CliOutputFormatter.ChangesCommittedMessage,
+                CliOutputFormatter.T3AlreadyRunningMessage,
+                T3AppLauncher.ImportReminderMessage,
+            ],
+            "{0}",
+            result.Describe());
+
+        var claudeMd = await File.ReadAllTextAsync(Path.Combine(repositoryDirectory, CustomizedTemplateFile));
+        claudeMd.Should().NotContain("My customized CLAUDE.md").And.NotContain("Keep this as-is.").And.NotContain("{{");
+        AssertUnchanged(repositoryDirectory, seeded.Where(entry => entry.Key == UnrelatedFile).ToDictionary());
+        RelativeFiles(repositoryDirectory).Should().BeEquivalentTo([.. WebAppTemplateFiles, UnrelatedFile]);
+        await AssertEveryTokenResolvedAsync(repositoryDirectory, WebAppTemplateFiles);
+    }
+
+    [WindowsOnlyFact]
+    public async Task Existing_local_repository_with_bare_force_overwrite_skips_the_customized_template()
+    {
+        using var sandbox = new StubToolSandbox();
+        var repositoryDirectory = SeedExistingLocalRepository(sandbox);
+        var seeded = Snapshot(repositoryDirectory);
+
+        var result = await RunScaffoldAsync(sandbox, "--force-overwrite");
+
+        result.ExitCode.Should().Be(CliExitCodes.Success, "{0}", result.Describe());
+        result.StandardError.Should().BeEmpty();
+        StandardOutputLines(result).Should().Equal(
+            [
+                $"Reused existing local repository at {repositoryDirectory} (synced with origin/main)",
+                "Materialized 23 missing files (1 existing file skipped).",
+                CliOutputFormatter.ChangesCommittedMessage,
+                CliOutputFormatter.T3AlreadyRunningMessage,
+                T3AppLauncher.ImportReminderMessage,
+            ],
+            "{0}",
+            result.Describe());
+
+        AssertUnchanged(repositoryDirectory, seeded);
+        RelativeFiles(repositoryDirectory).Should().BeEquivalentTo([.. WebAppTemplateFiles, UnrelatedFile]);
+    }
+
+    [WindowsOnlyFact]
+    public async Task Dirty_working_tree_with_force_overwrite_true_fails_before_touching_any_file()
+    {
+        using var sandbox = new StubToolSandbox { WorkingTreeDirty = true };
+        var repositoryDirectory = SeedExistingLocalRepository(sandbox);
+        var seeded = Snapshot(repositoryDirectory);
+
+        var result = await RunScaffoldAsync(sandbox, "--force-overwrite", "true");
+
+        result.ExitCode.Should().Be(CliExitCodes.ExecutionFailure, "{0}", result.Describe());
+        result.StandardError.Should().Contain("Provisioning.WorkingTreeDirty", "{0}", result.Describe());
+        result.StandardOutput.Should().BeEmpty();
+        RelativeFiles(repositoryDirectory).Should().BeEquivalentTo(seeded.Keys, "no template file may be written");
+        AssertUnchanged(repositoryDirectory, seeded);
+    }
+
     private static IReadOnlyList<string> WebAppTemplateFiles =>
         TemplateManifest.For(ProjectType.Parse("webApp").Value).Files;
 
@@ -239,8 +329,8 @@ public sealed class StandalonePublishTests : IClassFixture<StandalonePublishFixt
         }
     }
 
-    private Task<ExternalProcessResult> RunScaffoldAsync(StubToolSandbox sandbox) =>
-        RunExecutableAsync(["--type", "webApp", "--repo", RepositoryName], sandbox);
+    private Task<ExternalProcessResult> RunScaffoldAsync(StubToolSandbox sandbox, params string[] extraArguments) =>
+        RunExecutableAsync(["--type", "webApp", "--repo", RepositoryName, .. extraArguments], sandbox);
 
     private async Task<ExternalProcessResult> RunExecutableAsync(IReadOnlyList<string> arguments)
     {
