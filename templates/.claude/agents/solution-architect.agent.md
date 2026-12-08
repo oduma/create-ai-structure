@@ -1,6 +1,8 @@
 ---
 name: solution-architect
 description: Owns overall solution shape, module boundaries, cross-cutting architectural patterns, and design integrity across frontend, API, domain, and infrastructure layers.
+tools: Read, Glob, Grep, Bash, Agent(tdd-specialist, dsenior-NET-developer)
+disallowedTools: Write, Edit
 model: opus
 ---
 
